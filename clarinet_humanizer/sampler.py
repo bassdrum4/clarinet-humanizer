@@ -227,6 +227,14 @@ def layer_gain(D_db: float, layer: int) -> float:
     return 10 ** ((float(D_db) - float(LAYER_DB[layer - 1])) / 20.0)
 
 
+def _rms_gain(sig: np.ndarray, target_rms: float) -> float:
+    """Gain that scales the RMS of `sig` to `target_rms` (1.0 for silent input)."""
+    if len(sig) == 0:
+        return 1.0
+    rms = float(np.sqrt(np.mean(np.square(sig, dtype=np.float64))))
+    return target_rms / rms if rms > 1e-9 else 1.0
+
+
 # ---------------------------------------------------------------------------
 # pitch / vibrato curves
 # ---------------------------------------------------------------------------
@@ -340,10 +348,8 @@ def _render_sustain(pn: PerfNote, perf: Performance, S: SampleSet, buf: np.ndarr
     ext = _ensure_length(smp, start, int(pos[-1] - start) + 8, S.sr)
     sig = _read_sample(ext, pos)
     # calibrate the recording's own level drift so the note sits at its planned dynamic
-    main = sig[a_i:b_i]
-    sig_rms = float(np.sqrt(np.mean(np.square(main, dtype=np.float64)))) if len(main) else 0.0
     layer_target = REF_RMS * 10.0 ** (LAYER_DB[layer - 1] / 20.0)
-    cal = layer_target / sig_rms if sig_rms > 1e-9 else 1.0
+    cal = _rms_gain(sig[a_i:b_i], layer_target)
     gain = (np.power(10.0, (D - LAYER_DB[layer - 1]) / 20.0) * cal).astype(np.float32)
 
     # amplitude envelope: attack, release
@@ -428,10 +434,7 @@ def _render_staccato(pn: PerfNote, perf: Performance, S: SampleSet, buf: np.ndar
     # calibrate the staccato recording's level against the planned dynamic (main body RMS)
     w_a, w_b = int(0.012 * sr), min(n, int(0.085 * sr))
     if w_b > w_a:
-        body_rms = float(np.sqrt(np.mean(np.square(blend[w_a:w_b], dtype=np.float64))))
-        target = REF_RMS * 10.0 ** (d_c / 20.0)
-        if body_rms > 1e-9:
-            scale *= target / body_rms
+        scale *= _rms_gain(blend[w_a:w_b], REF_RMS * 10.0 ** (d_c / 20.0))
     env = np.ones(n, dtype=np.float32)
     fi = max(8, int(0.003 * sr))
     env[:fi] *= np.linspace(0.0, 1.0, fi, dtype=np.float32)

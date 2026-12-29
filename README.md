@@ -64,14 +64,16 @@ Both WAVs are normalized to −16 LUFS (static gain, peak ≤ −1 dBFS); MP3 is
      notes are joined with an equal-power crossfade centred on the next onset, so the
      line stays smooth through every finger change.
    - *Dynamics*: per-phrase arcs that rise to the melodic peak and relax at the
-     cadence; phrases build to the climax and the final phrase relaxes into a softer
-     echo; final note morendo. Dynamics also shape tone: louder notes are slightly
+     cadence; phrases build to the climax, and a closing phrase that is not the
+     climax relaxes into a softer echo (a climax in the last phrase stays loudest);
+     final note morendo. Dynamics also shape tone: louder notes are slightly
      brighter and softer notes darker (a gentle high-shelf tilt in the sampler).
    - *Timing*: expressive tempo map with phrase broadening, cadence ritardando,
-     agogic accents, small random micro-timing; each phrase keeps most of its rubato
-     shape while its end stays anchored to the nominal grid, so the whole piece does
-     not drift. Varied breaths (random length, level and spectral centre) are
-     inserted in rests between phrases. The final note is held and released freely.
+     agogic accents, small random micro-timing; each phrase keeps its rubato shape
+     (`rubato_keep`, default 1.0 keeps all of it) while its end stays anchored to the
+     nominal grid, so the whole piece does not drift. Varied breaths (random length,
+     level and spectral centre) are inserted in rests between phrases. The final
+     note is held and released freely.
    - *Pitch*: gentle intonation drift, short attack scoops on tongued notes, vibrato
      on longer notes with a slow rate wobble, legato glides between slurred notes,
      and intonation that follows the dynamic level (louder notes sit a little sharper).
@@ -86,9 +88,9 @@ Both WAVs are normalized to −16 LUFS (static gain, peak ≤ −1 dBFS); MP3 is
    cancel if summed), with continuous loudness gain, vibrato, pitch curves and
    envelopes in software. Tongued notes get a short staccato attack transient;
    staccato notes use a single staccato layer; phrases are joined legato with short
-   equal-power    crossfades; each note's gain is calibrated to its planned dynamic using its
-   actual playback RMS (so sample level drift does not blur the phrase shapes);
-   synthesized breath noise varies in length, level and colour; a synthetic stereo room
+   equal-power crossfades; each note's gain is calibrated to its planned dynamic
+   using its actual playback RMS (so sample level drift does not blur the phrase
+   shapes); synthesized breath noise varies in length, level and colour; a synthetic stereo room
    impulse response adds a light space. Samples are tuning-corrected at load
    (harmonic-FFT pitch detection + polyphase resampling).
 4. **Finishing** (`audio.py`) — decode, measure integrated loudness with ffmpeg

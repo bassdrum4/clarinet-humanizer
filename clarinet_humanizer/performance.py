@@ -8,10 +8,8 @@ from scipy.interpolate import PchipInterpolator
 
 from .score import Phrase, Score, ScoreNote
 
-# Dynamic reference: dyn_db = 0 is forte (loudest sample layer), -6 is mf, -12 is p.
-DYN_FF = 0.0
+# Dynamic reference: dyn_db = 0 is forte (loudest sample layer); -5 is the flat mf reference.
 DYN_MF = -5.0
-DYN_PP = -13.0
 
 
 @dataclass
@@ -174,8 +172,9 @@ class _TimeMap:
 
 def _build_time_map(score: Score, tempo_points: list[tuple[float, float]], total_beats: float,
                     params: StyleParams | None = None) -> _TimeMap:
-    """Build beat -> seconds map.  Rubato shape is kept inside each phrase, but each phrase body
-    is renormalized to its nominal length (with tiny intentional broadening), so timing never drifts."""
+    """Build beat -> seconds map.  Each phrase body keeps `params.rubato_keep` of the rubato
+    shape while its end stays anchored to the nominal grid (with tiny intentional broadening),
+    so timing never drifts.  Rests and phrase gaps keep the full rubato curve."""
     grid = np.arange(0.0, total_beats + 1.5, 0.002)
     mult = np.clip(_eval_points(tempo_points, grid), 0.35, 2.2)
     spb = 60.0 / score.bpm
@@ -320,7 +319,8 @@ def _phrase_levels(score: Score, dyn_scale: float = 1.0) -> list[tuple[float, fl
             strength += 0.05 * (ph.max_pitch - med_pitch) / 2.0
             if ph.is_climax:
                 strength += 0.24
-            if ph.index == n - 1:
+            elif ph.index == n - 1:
+                # a closing phrase that is not the climax relaxes into a softer echo
                 strength = min(strength, 0.58) - (0.14 if n >= 3 else 0.06)
         strength = float(np.clip(strength, 0.38, 1.05))
         peak_db = -8.5 + 7.5 * strength
@@ -402,18 +402,15 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
     # --- per-note timing features -----------------------------------------
     delays = np.zeros(n_notes)       # seconds added to grid time
     elong_next = np.zeros(n_notes)   # extra delay pushed onto the following note
-    sub_pos = np.zeros(n_notes)      # fractional position inside the beat
     is_stacc = np.array([m == "staccato" for m in modes])
 
     for ph in phrases:
         idxs = ph.note_indices
-        pmean = ph.mean_pitch
         for k, i in enumerate(idxs):
             nt = notes[i]
             bib = nt.start_beat % bar_beats
             frac = nt.start_beat - np.floor(nt.start_beat)
             sub = min(abs(frac - 0.0), abs(frac - 0.333), abs(frac - 0.667), abs(frac - 0.5))
-            sub_pos[i] = frac
             prev = notes[idxs[k - 1]] if k > 0 else None
             nxt = notes[idxs[k + 1]] if k + 1 < len(idxs) else None
             interval = nt.pitch - prev.pitch if prev is not None else 0
