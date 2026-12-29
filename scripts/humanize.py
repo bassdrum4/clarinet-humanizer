@@ -34,6 +34,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--vibrato", type=float, default=None, help="vibrato amount 0..2 (default 1.1)")
     ap.add_argument("--micro-timing", type=float, default=None, help="random onset jitter std-dev in ms (default 8.5)")
     ap.add_argument("--phrase-gap", type=float, default=None, help="extra gap inserted between phrases (beats)")
+    ap.add_argument("--breaths", action="store_true", help="add synthesized breath noise in phrase gaps (default: off)")
     ap.add_argument("--no-plain", action="store_true", help="skip the plain reference render")
     ap.add_argument("--no-mp3", action="store_true", help="skip MP3 encoding")
     args = ap.parse_args(argv)
@@ -54,6 +55,8 @@ def main(argv: list[str] | None = None) -> int:
         params.micro_timing_ms = args.micro_timing
     if args.phrase_gap is not None:
         params.phrase_gap_beats = args.phrase_gap
+    if args.breaths:
+        params.breaths = True
     humanize_midi(
         midi, out, assets_dir=args.assets, params=params, target_lufs=args.lufs,
         make_plain=not args.no_plain, make_mp3=not args.no_mp3, stem=args.stem,

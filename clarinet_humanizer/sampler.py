@@ -8,7 +8,7 @@ Each score note is played from the single sustain layer closest to its dynamic
 level (the three layers are separate recordings, so they are never summed), with
 continuous loudness gain, vibrato, intonation, legato glides and envelopes
 shaped in software.  Tongued notes get a short staccato attack transient, and
-a light room reverb, plus breath noises between phrases, complete the sound.
+a light room reverb, plus optional breath noises between phrases, complete the sound.
 """
 from __future__ import annotations
 
@@ -526,7 +526,7 @@ def make_room_ir(sr: int = SR, rt60: float = 1.35, predelay: float = 0.018,
 
 
 def render_performance(perf: Performance, samples: SampleSet, sr: int = SR,
-                       reverb_wet: float = 0.24, breath_gain: float = 1.0,
+                       reverb_wet: float = 0.24,
                        seed: int | None = None) -> np.ndarray:
     """Render a Performance to stereo float audio (not yet loudness-normalized)."""
     rng = np.random.default_rng(seed if seed is not None else perf.params.seed + 991)
@@ -538,7 +538,7 @@ def render_performance(perf: Performance, samples: SampleSet, sr: int = SR,
             _render_staccato(pn, perf, samples, buf, rng, sr)
         else:
             _render_sustain(pn, perf, samples, buf, rng, sr)
-    if perf.breaths:
+    if perf.breaths:                      # empty unless StyleParams.breaths is on
         _add_breaths(buf, perf, sr, rng)
 
     sos_hp = butter(2, 32.0, btype="highpass", fs=sr, output="sos")

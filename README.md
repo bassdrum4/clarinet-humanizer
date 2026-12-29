@@ -49,6 +49,7 @@ Both WAVs are normalized to −16 LUFS (static gain, peak ≤ −1 dBFS); MP3 is
 --vibrato X          vibrato amount, 0..2 (default 1.1)
 --micro-timing MS    random onset jitter std-dev in ms (default 8.5)
 --phrase-gap BEATS   extra gap inserted between phrases (default 0.45)
+--breaths            add synthesized breath noise in phrase gaps (default: off)
 --no-plain           skip the plain reference
 --no-mp3             skip MP3 encoding
 ```
@@ -71,9 +72,10 @@ Both WAVs are normalized to −16 LUFS (static gain, peak ≤ −1 dBFS); MP3 is
    - *Timing*: expressive tempo map with phrase broadening, cadence ritardando,
      agogic accents, small random micro-timing; each phrase keeps its rubato shape
      (`rubato_keep`, default 1.0 keeps all of it) while its end stays anchored to the
-     nominal grid, so the whole piece does not drift. Varied breaths (random length,
-     level and spectral centre) are inserted in rests between phrases. The final
-     note is held and released freely.
+     nominal grid, so the whole piece does not drift. Breath noise is off by
+     default: a listener picked out the synthesized breaths in the phrase gaps, so
+     the default performance has none (`--breaths` turns on varied breath noise in
+     rests between phrases). The final note is held and released freely.
    - *Pitch*: gentle intonation drift, short attack scoops on tongued notes, vibrato
      on longer notes with a slow rate wobble, legato glides between slurred notes,
      and intonation that follows the dynamic level (louder notes sit a little sharper).
@@ -90,8 +92,8 @@ Both WAVs are normalized to −16 LUFS (static gain, peak ≤ −1 dBFS); MP3 is
    staccato notes use a single staccato layer; phrases are joined legato with short
    equal-power crossfades; each note's gain is calibrated to its planned dynamic
    using its actual playback RMS (so sample level drift does not blur the phrase
-   shapes); synthesized breath noise varies in length, level and colour; a synthetic stereo room
-   impulse response adds a light space. Samples are tuning-corrected at load
+   shapes); optional breath noise (`--breaths`) varies in length, level and colour;
+   a synthetic stereo room impulse response adds a light space. Samples are tuning-corrected at load
    (harmonic-FFT pitch detection + polyphase resampling).
 4. **Finishing** (`audio.py`) — decode, measure integrated loudness with ffmpeg
    `loudnorm`, normalize with static gain, encode MP3 with `libmp3lame`.
@@ -123,7 +125,7 @@ staccato files that map to 66 velocity/round-robin layers; 44.1 kHz stereo) into
 clarinet_humanizer/
   score.py        MIDI -> notes, key, bars, phrases
   performance.py  Score -> Performance (timing, dynamics, articulation, pitch)
-  sampler.py      Performance -> stereo float audio (VSCO samples, reverb, breaths)
+  sampler.py      Performance -> stereo float audio (VSCO samples, reverb, optional breaths)
   audio.py        loudness normalization, MP3, ffprobe helpers
   midi_writer.py  Performance -> expressive .mid
   pipeline.py     end-to-end orchestration + report

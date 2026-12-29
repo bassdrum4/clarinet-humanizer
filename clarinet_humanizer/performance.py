@@ -41,7 +41,9 @@ class StyleParams:
     rubato_keep: float = 1.0                  # rubato shape kept inside phrase bodies (0..1)
     # tone
     dyn_brightness: float = 0.52              # high-shelf tilt per dB of dynamic (0 = off)
-    breath_level_scale: float = 1.05
+    # breath noise (off by default: a listener picked out the synthesized breaths)
+    breaths: bool = False                     # synth breath noise in phrase gaps
+    breath_level_scale: float = 1.05          # level multiplier when breaths are on
 
 
 @dataclass
@@ -760,26 +762,27 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
         if pn.is_final:
             pn.release_s = 0.14
 
-    # --- breaths between phrases ------------------------------------------
+    # --- breaths between phrases (opt-in; off by default) ------------------
     breaths: list[Breath] = []
-    for p_i in range(n_phrases - 1):
-        prev_last = phrase_last[phrases[p_i].index]
-        next_first = phrase_first[phrases[p_i + 1].index]
-        t_prev_end = perf_notes[prev_last].render_end
-        t_next_start = perf_notes[next_first].onset
-        gap = t_next_start - t_prev_end
-        if gap >= 0.22:
-            want = float(rng.uniform(0.20, 0.36))
-            if phrases[p_i + 1].is_climax:
-                want += 0.03            # a deeper breath before the climax phrase
-            dur = float(np.clip(want, 0.14, max(0.14, min(0.46, gap - 0.16))))
-            lead = float(rng.uniform(0.05, min(0.16, max(0.05, gap * 0.20))))
-            start = float(np.clip(t_next_start - dur - lead, t_prev_end + 0.05, t_next_start - 0.04 - dur))
-            level = float(rng.uniform(0.0065, 0.0110)) * (0.9 + 0.25 * rng.random()) * params.breath_level_scale
-            breaths.append(Breath(
-                start=start, duration=dur, level=level, pan=float(rng.uniform(-0.25, 0.25)),
-                center=float(rng.uniform(850.0, 1550.0)), width=float(rng.uniform(0.55, 0.85)),
-            ))
+    if params.breaths:
+        for p_i in range(n_phrases - 1):
+            prev_last = phrase_last[phrases[p_i].index]
+            next_first = phrase_first[phrases[p_i + 1].index]
+            t_prev_end = perf_notes[prev_last].render_end
+            t_next_start = perf_notes[next_first].onset
+            gap = t_next_start - t_prev_end
+            if gap >= 0.22:
+                want = float(rng.uniform(0.20, 0.36))
+                if phrases[p_i + 1].is_climax:
+                    want += 0.03            # a deeper breath before the climax phrase
+                dur = float(np.clip(want, 0.14, max(0.14, min(0.46, gap - 0.16))))
+                lead = float(rng.uniform(0.05, min(0.16, max(0.05, gap * 0.20))))
+                start = float(np.clip(t_next_start - dur - lead, t_prev_end + 0.05, t_next_start - 0.04 - dur))
+                level = float(rng.uniform(0.0065, 0.0110)) * (0.9 + 0.25 * rng.random()) * params.breath_level_scale
+                breaths.append(Breath(
+                    start=start, duration=dur, level=level, pan=float(rng.uniform(-0.25, 0.25)),
+                    center=float(rng.uniform(850.0, 1550.0)), width=float(rng.uniform(0.55, 0.85)),
+                ))
 
     return Performance(
         score=score, notes=perf_notes, duration=float(duration),
