@@ -1,4 +1,9 @@
-"""Write an expressive performance MIDI (note timing, velocities, CC11 expression, pitch bend)."""
+"""Write an expressive performance MIDI (timing, velocities, CC11 expression, pitch bend).
+
+Timing is carried by event positions on a fixed 120 BPM tick grid, so any
+sequencer plays the humanized timing.  Pitch bend uses an RPN pitch-bend
+sensitivity of +-12 semitones, so slur glides never clip.
+"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -11,6 +16,8 @@ from .performance import Performance
 PPQ = 480
 TEMPO_US = 500_000          # 120 BPM -> 960 ticks per second
 TICKS_PER_SEC = PPQ * 1_000_000 / TEMPO_US
+BEND_RANGE_SEMITONES = 12   # pitch-bend sensitivity RPN value
+BEND_FULL_SCALE = 100.0 * BEND_RANGE_SEMITONES   # cents at pitch wheel +-8191
 
 
 def _s(v: float) -> int:
@@ -30,6 +37,9 @@ def write_performance_midi(perf: Performance, path: str | Path, program: int = 7
     events.append((0, 3, mido.Message("control_change", channel=channel, control=11, value=100, time=0)))
     events.append((0, 3, mido.Message("control_change", channel=channel, control=7, value=110, time=0)))
     events.append((0, 4, mido.Message("pitchwheel", channel=channel, pitch=0, time=0)))
+    # RPN 0: pitch-bend sensitivity = +-12 semitones (Data Entry MSB = 12), then deselect RPN
+    for cc, val in ((101, 0), (100, 0), (6, BEND_RANGE_SEMITONES), (38, 0), (101, 127), (100, 127)):
+        events.append((0, 3, mido.Message("control_change", channel=channel, control=cc, value=val, time=0)))
 
     for i, pn in enumerate(perf.notes):
         t_on = pn.render_start
@@ -56,7 +66,7 @@ def write_performance_midi(perf: Performance, path: str | Path, program: int = 7
         ts = t0 + np.arange(n) * 0.016
         cents = pitch_cents(pn, ts)
         # skip release-only tails
-        pb_vals = np.clip(np.round(cents / 200.0 * 8191), -8191, 8191).astype(int)
+        pb_vals = np.clip(np.round(cents / BEND_FULL_SCALE * 8191), -8191, 8191).astype(int)
         last = None
         for t, pb in zip(ts, pb_vals):
             if last is None or abs(int(pb) - int(last)) >= 6:

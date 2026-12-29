@@ -2,13 +2,14 @@
 
 Turn a plain solo-clarinet MIDI into an expressive, human-sounding performance.
 
-Input: one monophonic clarinet line (fixed tempo, flat velocities, no expression).
+Input: one monophonic clarinet line (written tempo, flat velocities, no expression).
 Output: two renderings with the same free clarinet sound — a mechanical reference
 (`*_plain`) and the humanized take (`*_expressive`) — plus an expressive MIDI.
 
 Built and tuned on `blue_skip.mid` (39 notes, 4 phrases, Bb major, 100 BPM), but works
 on any solo clarinet MIDI in a similar form (General MIDI program 71, or any single
-melodic track).
+melodic track). `blue_skip.mid` is the local test case and is not committed: copy any
+solo clarinet MIDI to `work/piece.mid`.
 
 ## Quick start
 
@@ -17,7 +18,8 @@ cd clarinet-humanizer
 python -m venv .venv                 # or: python -m venv --system-site-packages .venv
 .venv/Scripts/python -m pip install -r requirements.txt
 .venv/Scripts/python scripts/fetch_vsco_clarinet.py      # ~66 MB, one time
-.venv/Scripts/python scripts/humanize.py work/blue_skip.mid --out outputs/blue_skip
+# copy any solo clarinet MIDI to work/piece.mid, then:
+.venv/Scripts/python scripts/humanize.py work/piece.mid --out outputs/piece
 ```
 
 On Linux/macOS use `.venv/bin/python`. `ffmpeg` and `ffprobe` must be on `PATH`
@@ -30,7 +32,7 @@ can borrow the system packages with `python -m venv --system-site-packages .venv
 |---|---|
 | `<stem>_plain.wav` / `.mp3` | Mechanical reference: written tempo, uniform velocity, same sound and reverb |
 | `<stem>_expressive.wav` / `.mp3` | Humanized performance |
-| `<stem>_expressive.mid` | Performance MIDI: tempo map, velocities, CC11 expression, pitch bend |
+| `<stem>_expressive.mid` | Performance MIDI: humanized note timing, velocities, CC11 expression, pitch bend (±12 semitone bend range) |
 | `<stem>_report.json` | Timing, dynamics, articulation, intonation, breaths, tempo map |
 
 Both WAVs are normalized to −16 LUFS (static gain, peak ≤ −1 dBFS); MP3 is 192 kbps.
@@ -67,8 +69,11 @@ Both WAVs are normalized to −16 LUFS (static gain, peak ≤ −1 dBFS); MP3 is
      phrases. The final note is held and released freely.
    - *Pitch*: gentle intonation drift, vibrato on longer notes, legato glides/scoops
      between slurred notes and into downbeats.
-   - `plan_plain()` builds the mechanical reference with the same note timings and a
-     constant dynamic, so the comparison isolates humanization, not the sound set.
+   - `plan_plain()` builds the mechanical reference at the written tempo with a
+     constant dynamic and every note tongued, using the same sound and reverb, so
+     the comparison isolates humanization.
+   - Tempo changes in the input are honored: a written-time map follows the MIDI
+     tempo events for both the plain reference and the expressive timing.
 3. **Rendering** (`sampler.py`) — a small NumPy/SciPy clarinet sampler for the VSCO 2
    CE samples. Per note it plays the **single** sustain layer closest to that note's
    mean dynamic (the three layers are separate recordings of the same notes and
@@ -80,15 +85,18 @@ Both WAVs are normalized to −16 LUFS (static gain, peak ≤ −1 dBFS); MP3 is
    (harmonic-FFT pitch detection + polyphase resampling).
 4. **Finishing** (`audio.py`) — decode, measure integrated loudness with ffmpeg
    `loudnorm`, normalize with static gain, encode MP3 with `libmp3lame`.
-5. **Expressive MIDI** (`midi_writer.py`) — writes the humanized timing, velocities,
-   CC11 and pitch bend to a standard MIDI file.
+5. **Expressive MIDI** (`midi_writer.py`) — writes a standard MIDI file with the
+   humanized note timing (carried by event positions on a fixed 120 BPM tick grid),
+   velocities, CC11 expression and pitch bend, plus an RPN pitch-bend-sensitivity
+   message (±12 semitones).
 
 ## Sound library
 
 [VSCO 2 Community Edition](https://github.com/sgossner/VSCO-2-CE) solo clarinet
 (`Woodwinds/Clarinet/`), Versilian Studios, **CC0 1.0**. The repo does not commit the
-audio; `scripts/fetch_vsco_clarinet.py` downloads the 97 WAVs (33 long sustains and 64
-staccato notes, 44.1 kHz stereo) into `assets/vsco_clarinet/`.
+audio; `scripts/fetch_vsco_clarinet.py` downloads the 97 WAVs (33 long sustains; 64
+staccato files that map to 66 velocity/round-robin layers; 44.1 kHz stereo) into
+`assets/vsco_clarinet/`.
 
 ## Diagnostics
 
@@ -121,7 +129,7 @@ outputs/                  rendered results (gitignored)
 ## Notes and limits
 
 - Built for a single monophonic solo clarinet line; chords or multiple instruments are
-  not handled.
+  not handled. Input tempo changes are followed; rubato is shaped on top of them.
 - Sample roots cover 11 pitches; other notes are resampled from the nearest root
   (up to a few semitones), which is fine for a clarinet's even timbre.
 - `blue_skip.mid` is the development test case; its rendered outputs are not committed.

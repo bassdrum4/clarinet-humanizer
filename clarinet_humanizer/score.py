@@ -9,8 +9,6 @@ import numpy as np
 
 # Key signature name (mido meta key_signature) -> sharps (+) / flats (-)
 _KEY_TO_SF: dict[str, int] = {}
-_MAJOR_NAMES = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
-_MINOR_NAMES = ["Cm", "C#m", "Dm", "Ebm", "Em", "Fm", "F#m", "Gm", "G#m", "Am", "Bbm", "Bm"]
 # spelling of the mido key names for all 15 key signatures
 _SF_TO_MAJOR = {
     -7: "Cb", -6: "Gb", -5: "Db", -4: "Ab", -3: "Eb", -2: "Bb", -1: "F",
@@ -59,11 +57,6 @@ class ScoreNote:
     @property
     def dur_sec(self) -> float:
         return self.end_sec - self.start_sec
-
-    @property
-    def end_beat_nominal(self) -> float:
-        return self.end_beat
-
 
 @dataclass
 class Phrase:

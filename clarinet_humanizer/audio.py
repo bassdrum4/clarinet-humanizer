@@ -47,9 +47,8 @@ def _write_float_wav(path: Path, audio: np.ndarray, sr: int) -> None:
 
 
 def normalize_to_wav(audio: np.ndarray, sr: int, wav_path: str | Path,
-                     target_lufs: float = TARGET_LUFS, peak_db: float = PEAK_CEIL_DB,
-                     max_iter: int = 3) -> dict:
-    """Normalize audio loudness with a static gain (true peak limited) and write a 16-bit WAV."""
+                     target_lufs: float = TARGET_LUFS, peak_db: float = PEAK_CEIL_DB) -> dict:
+    """Normalize loudness with static gain, capped at a sample-peak ceiling, and write a 16-bit WAV."""
     wav_path = Path(wav_path)
     wav_path.parent.mkdir(parents=True, exist_ok=True)
     audio = np.asarray(audio, dtype=np.float32)

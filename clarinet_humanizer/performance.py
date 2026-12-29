@@ -117,15 +117,35 @@ def _smoothstep(x):
 
 
 def _eval_points(points: list[tuple[float, float]], xs) -> np.ndarray:
-    pts = sorted(set((float(a), float(b)) for a, b in points))
+    # Points that share an x: the later one wins.  (A first phrase that starts at
+    # beat 0 adds its start point at x=0 on top of the default (0.0, 1.0) point.)
+    by_x: dict[float, float] = {}
+    for a, b in points:
+        by_x[float(a)] = float(b)
+    pts = sorted(by_x.items())
+    xs = np.asarray(xs, dtype=float)
+    if not pts:
+        return np.zeros_like(xs)
     if len(pts) == 1:
-        return np.full_like(np.asarray(xs, dtype=float), pts[0][1])
+        return np.full_like(xs, pts[0][1])
     x = np.array([p[0] for p in pts])
     y = np.array([p[1] for p in pts])
-    xs = np.asarray(xs, dtype=float)
     if len(pts) == 2:
         return np.interp(xs, x, y)
     return PchipInterpolator(x, y, extrapolate=True)(xs)
+
+
+def _written_beat_grid(score: Score, grid: np.ndarray) -> np.ndarray:
+    """Cumulative written seconds at each beat in `grid`, honoring the score's tempo changes."""
+    tempos = sorted(score.tempo_changes or [(0, 500000)])
+    if tempos[0][0] > 0:
+        tempos.insert(0, (0, 500000))
+    tb = np.array([t / float(score.ppq) for t, _ in tempos], dtype=float)
+    sec_per_beat = np.array([us / 1e6 for _, us in tempos], dtype=float)   # us per quarter / 1e6
+    cum = (np.concatenate([[0.0], np.cumsum(np.diff(tb) * sec_per_beat[:-1])])
+           if len(tb) > 1 else np.array([0.0]))
+    idx = np.clip(np.searchsorted(tb, grid, side="right") - 1, 0, len(tb) - 1)
+    return cum[idx] + (np.asarray(grid, dtype=float) - tb[idx]) * sec_per_beat[idx]
 
 
 @dataclass
@@ -144,11 +164,15 @@ def _build_time_map(score: Score, tempo_points: list[tuple[float, float]], total
     grid = np.arange(0.0, total_beats + 1.5, 0.002)
     mult = np.clip(_eval_points(tempo_points, grid), 0.35, 2.2)
     spb = 60.0 / score.bpm
-    dt = np.diff(grid) * spb / (0.5 * (mult[1:] + mult[:-1]))
+    nominal = _written_beat_grid(score, grid)          # written seconds (honors tempo changes)
+    dt = np.diff(nominal) / (0.5 * (mult[1:] + mult[:-1]))
     times = np.concatenate([[0.0], np.cumsum(dt)])
 
     def raw(b: float) -> float:
         return float(np.interp(b, grid, times))
+
+    def nom(b: float) -> float:
+        return float(np.interp(b, grid, nominal))
 
     phrases = score.phrases
     n = len(phrases)
@@ -185,8 +209,8 @@ def _build_time_map(score: Score, tempo_points: list[tuple[float, float]], total
             t += raw(a) - raw(cursor)
             if beat < b:
                 frac = (raw(beat) - raw(a)) / max(1e-9, raw(b) - raw(a))
-                return t + frac * (b - a) * spb * sc
-            t += (b - a) * spb * sc
+                return t + frac * (nom(b) - nom(a)) * sc
+            t += (nom(b) - nom(a)) * sc
             cursor = b
         return t + (raw(beat) - raw(cursor))
 
@@ -703,17 +727,15 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
 
 
 def plan_plain(score: Score, params: StyleParams | None = None) -> Performance:
-    """Mechanical reference: plain score timing, constant dynamics, all notes tongued, no shaping."""
+    """Mechanical reference: written timing, constant dynamics, all notes tongued, no shaping."""
     params = params or StyleParams()
-    spb = 60.0 / score.bpm
     notes = score.notes
     perf_notes: list[PerfNote] = []
     for i, nt in enumerate(notes):
-        onset = nt.start_beat * spb
-        end = onset + nt.dur_beats * spb
+        onset = nt.start_sec
+        end = nt.end_sec
         if i + 1 < len(notes):
-            nxt = notes[i + 1].start_beat * spb
-            end = min(end, nxt - 0.015)
+            end = min(end, notes[i + 1].start_sec - 0.015)
         end = max(end, onset + 0.04)
         perf_notes.append(PerfNote(
             score_index=i, pitch=nt.pitch, onset=float(onset), end=float(end), mode="tongued",
