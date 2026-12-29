@@ -22,7 +22,7 @@ import numpy as np
 import soundfile as sf
 from scipy.signal import butter, fftconvolve, resample_poly, sosfilt
 
-from .performance import Performance, PerfNote, _smoothstep
+from .performance import DYN_MF, Performance, PerfNote, _smoothstep
 
 SR = 44100
 REF_RMS = 0.1                       # RMS of the loudest dynamic layer (forte)
@@ -241,12 +241,22 @@ def _vib_env(pn: PerfNote, local: np.ndarray) -> np.ndarray:
     return up * _smoothstep(fade)
 
 
+def _vib_phase(pn: PerfNote, local: np.ndarray, offset: float = 0.0) -> np.ndarray:
+    """Vibrato phase with a slow frequency wobble so the vibrato is not a pure sine."""
+    phase = 2 * np.pi * pn.vibrato_rate * local + offset
+    if pn.vibrato_fm > 1e-6:
+        phase = phase + pn.vibrato_fm * np.sin(2 * np.pi * pn.vibrato_fm_rate * local + pn.vibrato_fm_phase)
+    return phase
+
+
 def pitch_cents(pn: PerfNote, t: np.ndarray) -> np.ndarray:
     local = t - pn.onset
     cents = pn.intonation_cents + pn.drift_cents * np.sin(2 * np.pi * pn.drift_freq * local + pn.drift_phase)
+    if abs(pn.scoop_cents) > 1e-6 and pn.scoop_s > 1e-4:
+        cents = cents + pn.scoop_cents * (1.0 - _smoothstep(local / pn.scoop_s))
     if pn.vibrato_depth > 1e-4:
         env = _vib_env(pn, local)
-        cents = cents + pn.vibrato_depth * env * np.sin(2 * np.pi * pn.vibrato_rate * local)
+        cents = cents + pn.vibrato_depth * env * np.sin(_vib_phase(pn, local))
     if pn.is_final:
         u = np.clip(local / max(1e-3, pn.end - pn.onset), 0.0, 1.25)
         cents = cents - 4.5 * _smoothstep((u - 0.45) / 0.55)
@@ -263,7 +273,7 @@ def _vib_amp_db(pn: PerfNote, t: np.ndarray) -> np.ndarray:
         return np.zeros_like(t)
     local = t - pn.onset
     env = _vib_env(pn, local)
-    return pn.vib_amp_db * env * np.sin(2 * np.pi * pn.vibrato_rate * local + 0.5 * np.pi)
+    return pn.vib_amp_db * env * np.sin(_vib_phase(pn, local, 0.5 * np.pi))
 
 
 # ---------------------------------------------------------------------------
@@ -302,9 +312,11 @@ def _ensure_length(sample: np.ndarray, start: float, needed: int, sr: int) -> np
 
 def _render_sustain(pn: PerfNote, perf: Performance, S: SampleSet, buf: np.ndarray,
                     rng: np.random.Generator, sr: int) -> None:
-    lead = 0.020 if pn.legato_from_prev else 0.0
+    # legato crossfade: the incoming note fades in over attack_s centred on its onset,
+    # the outgoing note fades out over release_s centred on its end (= next onset)
+    lead = 0.5 * pn.attack_s if pn.legato_from_prev else 0.0
     t0 = pn.onset - lead
-    t1 = pn.end + (0.012 if pn.legato_to_next else 0.0)
+    t1 = pn.end + (0.5 * pn.release_s if pn.legato_to_next else 0.0)
     n = int(round((t1 - t0) * sr))
     if n <= 16:
         return
@@ -327,7 +339,12 @@ def _render_sustain(pn: PerfNote, perf: Performance, S: SampleSet, buf: np.ndarr
     pos = start + np.concatenate([[0.0], np.cumsum(rate[:-1])])
     ext = _ensure_length(smp, start, int(pos[-1] - start) + 8, S.sr)
     sig = _read_sample(ext, pos)
-    gain = np.power(10.0, (D - LAYER_DB[layer - 1]) / 20.0).astype(np.float32)
+    # calibrate the recording's own level drift so the note sits at its planned dynamic
+    main = sig[a_i:b_i]
+    sig_rms = float(np.sqrt(np.mean(np.square(main, dtype=np.float64)))) if len(main) else 0.0
+    layer_target = REF_RMS * 10.0 ** (LAYER_DB[layer - 1] / 20.0)
+    cal = layer_target / sig_rms if sig_rms > 1e-9 else 1.0
+    gain = (np.power(10.0, (D - LAYER_DB[layer - 1]) / 20.0) * cal).astype(np.float32)
 
     # amplitude envelope: attack, release
     env = np.ones(n, dtype=np.float32)
@@ -342,6 +359,13 @@ def _render_sustain(pn: PerfNote, perf: Performance, S: SampleSet, buf: np.ndarr
     env *= np.cos(0.5 * np.pi * _smoothstep(u)).astype(np.float32)
 
     out = sig * (env * gain)[:, None]
+
+    # dynamics -> brightness: louder notes are slightly brighter, softer notes darker
+    tilt_db = float(perf.params.dyn_brightness) * (d_mean - DYN_MF)
+    if abs(tilt_db) > 1e-4:
+        sos_shelf = butter(1, 1800.0, btype="lowpass", fs=sr, output="sos")
+        low = sosfilt(sos_shelf, out, axis=0)
+        out = low + (out - low) * np.float32(10.0 ** (tilt_db / 20.0))
 
     # attack transient from a staccato sample for tongued notes
     if pn.mode == "tongued" and pn.attack_layer_gain > 0.0:
@@ -394,12 +418,20 @@ def _render_staccato(pn: PerfNote, perf: Performance, S: SampleSet, buf: np.ndar
         smp = S.stac.get((root, 2, 1))
     if smp is None:
         return
-    scale = layer_gain(d_c, layer if (root, layer, rr) in S.stac or (root, layer, 1) in S.stac else 2) / ATTACK_FACTOR
+    used_layer = layer if ((root, layer, rr) in S.stac or (root, layer, 1) in S.stac) else 2
+    scale = layer_gain(d_c, used_layer) / ATTACK_FACTOR
     cents = pn.intonation_cents
     rate = float(np.power(2.0, ((pn.pitch - root) + cents / 100.0) / 12.0) * (S.sr / sr))
     pos = np.arange(n, dtype=np.float64) * rate
     ext = _ensure_length(smp, 0.0, int(pos[-1]) + 8, S.sr)
     blend = _read_sample(ext, pos)
+    # calibrate the staccato recording's level against the planned dynamic (main body RMS)
+    w_a, w_b = int(0.012 * sr), min(n, int(0.085 * sr))
+    if w_b > w_a:
+        body_rms = float(np.sqrt(np.mean(np.square(blend[w_a:w_b], dtype=np.float64))))
+        target = REF_RMS * 10.0 ** (d_c / 20.0)
+        if body_rms > 1e-9:
+            scale *= target / body_rms
     env = np.ones(n, dtype=np.float32)
     fi = max(8, int(0.003 * sr))
     env[:fi] *= np.linspace(0.0, 1.0, fi, dtype=np.float32)
@@ -419,12 +451,21 @@ def _render_staccato(pn: PerfNote, perf: Performance, S: SampleSet, buf: np.ndar
 # breath noise, room reverb, mix
 # ---------------------------------------------------------------------------
 
-def _bandpass_noise(n: int, rng: np.random.Generator, sr: int, lo: float = 550.0, hi: float = 2600.0) -> np.ndarray:
+def _breath_noise(n: int, rng: np.random.Generator, sr: int, center: float, width: float) -> np.ndarray:
+    """Band-limited breath noise with a soft formant emphasis around `center` Hz."""
     x = rng.normal(0.0, 1.0, n)
+    lo = max(120.0, center * (1.0 - width))
+    hi = min(sr * 0.45, center * (1.0 + 2.0 * width))
     sos = butter(2, [lo, hi], btype="bandpass", fs=sr, output="sos")
     y = sosfilt(sos, x)
     y /= max(1e-9, float(np.sqrt(np.mean(y ** 2))))
-    return y
+    f_lo, f_hi = max(150.0, center * 0.82), min(sr * 0.45, center * 1.20)
+    if f_hi > f_lo * 1.05:
+        sos2 = butter(2, [f_lo, f_hi], btype="bandpass", fs=sr, output="sos")
+        y2 = sosfilt(sos2, x)
+        y2 /= max(1e-9, float(np.sqrt(np.mean(y2 ** 2))))
+        y = y + 0.35 * y2
+    return y / max(1e-9, float(np.sqrt(np.mean(y ** 2))))
 
 
 def _add_breaths(buf: np.ndarray, perf: Performance, sr: int, rng: np.random.Generator) -> None:
@@ -433,10 +474,19 @@ def _add_breaths(buf: np.ndarray, perf: Performance, sr: int, rng: np.random.Gen
         if n < 64:
             continue
         u = np.linspace(0.0, 1.0, n)
-        shape = _smoothstep(u / 0.38) * (1.0 - _smoothstep((u - 0.60) / 0.40))
-        left = _bandpass_noise(n, rng, sr)
-        right = _bandpass_noise(n, rng, sr)
-        sig = np.stack([0.85 * left + 0.15 * right, 0.15 * left + 0.85 * right], axis=1)
+        # inhale: quick rise, then a longer easing fall with a slight natural unevenness
+        shape = _smoothstep(u / 0.34) * (1.0 - _smoothstep((u - 0.54) / 0.46))
+        shape *= 1.0 + 0.07 * np.sin(2 * np.pi * 1.7 * u + b.pan * 9.0)
+        a = _breath_noise(n, rng, sr, b.center, b.width)
+        c = _breath_noise(n, rng, sr, b.center, b.width)
+        centre = 0.75 * a + 0.25 * c
+        side = 0.35 * (a - c)
+        gl = float(np.sqrt(0.5 * (1.0 - b.pan)))
+        gr = float(np.sqrt(0.5 * (1.0 + b.pan)))
+        left = centre * gl + side * gr
+        right = centre * gr - side * gl
+        sig = np.stack([left, right], axis=1)
+        sig /= max(1e-9, float(np.sqrt(np.mean(sig ** 2))))
         sig *= (b.level * shape).astype(np.float32)[:, None]
         i0 = int(round(b.start * sr))
         i1 = min(len(buf), i0 + n)

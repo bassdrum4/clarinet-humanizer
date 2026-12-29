@@ -45,9 +45,9 @@ Both WAVs are normalized to −16 LUFS (static gain, peak ≤ −1 dBFS); MP3 is
 --stem NAME          output file stem
 --lufs N             target loudness (default -16 LUFS)
 --seed N             random seed for performance variation
---tempo-rubato X     rubato amount, 0..1.5 (1 = default)
---vibrato X          vibrato amount, 0..2 (1 = default)
---micro-timing MS    random onset jitter std-dev in ms (default 7.5)
+--tempo-rubato X     rubato amount, 0..1.5 (default 1.15)
+--vibrato X          vibrato amount, 0..2 (default 1.1)
+--micro-timing MS    random onset jitter std-dev in ms (default 8.5)
 --phrase-gap BEATS   extra gap inserted between phrases (default 0.45)
 --no-plain           skip the plain reference
 --no-mp3             skip MP3 encoding
@@ -60,15 +60,21 @@ Both WAVs are normalized to −16 LUFS (static gain, peak ≤ −1 dBFS); MP3 is
    cadences), and marks each phrase's peak note and the climax phrase.
 2. **Performance planning** (`performance.py`) — `plan_performance(score, StyleParams)`:
    - *Articulation*: legato slur inside motifs, soft tonguing at phrase attacks and
-     after leaps, short staccato for the piece's very short staccato notes.
+     after leaps, short staccato for the piece's very short staccato notes. Slurred
+     notes are joined with an equal-power crossfade centred on the next onset, so the
+     line stays smooth through every finger change.
    - *Dynamics*: per-phrase arcs that rise to the melodic peak and relax at the
-     cadence, phrase-level contrast (climax loudest), final note morendo.
+     cadence; phrases build to the climax and the final phrase relaxes into a softer
+     echo; final note morendo. Dynamics also shape tone: louder notes are slightly
+     brighter and softer notes darker (a gentle high-shelf tilt in the sampler).
    - *Timing*: expressive tempo map with phrase broadening, cadence ritardando,
-     agogic accents, small random micro-timing; phrase bodies are renormalized so the
-     whole piece does not drift, and short breaths are inserted in rests between
-     phrases. The final note is held and released freely.
-   - *Pitch*: gentle intonation drift, vibrato on longer notes, legato glides/scoops
-     between slurred notes and into downbeats.
+     agogic accents, small random micro-timing; each phrase keeps most of its rubato
+     shape while its end stays anchored to the nominal grid, so the whole piece does
+     not drift. Varied breaths (random length, level and spectral centre) are
+     inserted in rests between phrases. The final note is held and released freely.
+   - *Pitch*: gentle intonation drift, short attack scoops on tongued notes, vibrato
+     on longer notes with a slow rate wobble, legato glides between slurred notes,
+     and intonation that follows the dynamic level (louder notes sit a little sharper).
    - `plan_plain()` builds the mechanical reference at the written tempo with a
      constant dynamic and every note tongued, using the same sound and reverb, so
      the comparison isolates humanization.
@@ -80,7 +86,9 @@ Both WAVs are normalized to −16 LUFS (static gain, peak ≤ −1 dBFS); MP3 is
    cancel if summed), with continuous loudness gain, vibrato, pitch curves and
    envelopes in software. Tongued notes get a short staccato attack transient;
    staccato notes use a single staccato layer; phrases are joined legato with short
-   crossfades; synthesized breath noise fills rest gaps; a synthetic stereo room
+   equal-power    crossfades; each note's gain is calibrated to its planned dynamic using its
+   actual playback RMS (so sample level drift does not blur the phrase shapes);
+   synthesized breath noise varies in length, level and colour; a synthetic stereo room
    impulse response adds a light space. Samples are tuning-corrected at load
    (harmonic-FFT pitch detection + polyphase resampling).
 4. **Finishing** (`audio.py`) — decode, measure integrated loudness with ffmpeg

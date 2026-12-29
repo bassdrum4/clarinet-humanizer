@@ -104,6 +104,9 @@ def main() -> None:
     print(f"median |measured - target? | measured median {np.median(allc):+.1f} cents, median abs {np.median(np.abs(allc)):.1f}, max abs {np.max(np.abs(allc)):.1f}")
 
     # plain reference
+    if not rep.get("plain_notes"):
+        print("== plain: not rendered in this folder ==")
+        return
     xp, srp = sf.read(str(folder / f"{stem}_plain.wav"), always_2d=True)
     monop = xp.mean(axis=1).astype(np.float64)
     pc = []

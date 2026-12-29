@@ -18,25 +18,32 @@ DYN_PP = -13.0
 class StyleParams:
     seed: int = 20261229
     # tempo flexibility
-    tempo_rubato: float = 1.0          # global scale for rubato deviations (0 = none)
-    micro_timing_ms: float = 7.5       # std-dev of random onset deviation
-    agogic_peak_ms: float = 12.0       # lengthening of the melodic peak note
+    tempo_rubato: float = 1.15         # global scale for rubato deviations (0 = none)
+    micro_timing_ms: float = 8.5       # std-dev of random onset deviation
+    agogic_peak_ms: float = 14.0       # lengthening of the melodic peak note
     agogic_long_ms: float = 8.0        # lengthening of other important notes
     # dynamics
-    dyn_scale: float = 1.0             # scale phrase dynamic differences
+    dyn_scale: float = 1.10            # scale phrase dynamic differences
     dyn_range_lo: float = -15.0
     dyn_range_hi: float = 0.4
     # pitch expression
-    vibrato_scale: float = 1.0
-    intonation_scale: float = 1.0
+    vibrato_scale: float = 1.10
+    intonation_scale: float = 1.10
     drift_cents: float = 2.2
+    scoop_scale: float = 1.15                 # attack and slur-arrival scoops
+    dyn_intonation_cents_per_db: float = 0.30 # louder notes sit slightly sharper
+    vibrato_irregularity: float = 1.0         # slow frequency wobble of the vibrato
     # articulation
     tongue_gap_ms: float = 22.0
-    legato_overlap_ms: float = 55.0
+    legato_overlap_ms: float = 56.0           # equal-power crossfade between slurred notes
     staccato_fraction: float = 0.52
     breath_min_gap_s: float = 0.30
     # phrasing
     phrase_gap_beats: float = 0.45
+    rubato_keep: float = 1.0                  # rubato shape kept inside phrase bodies (0..1)
+    # tone
+    dyn_brightness: float = 0.52              # high-shelf tilt per dB of dynamic (0 = off)
+    breath_level_scale: float = 1.05
 
 
 @dataclass
@@ -71,15 +78,21 @@ class PerfNote:
     phrase_index: int = -1
     written_onset: float = 0.0      # original score onset (s) for the plain reference
     written_end: float = 0.0
+    scoop_cents: float = 0.0        # attack scoop depth (cents, usually negative)
+    scoop_s: float = 0.06           # time to settle from the scoop
+    vibrato_fm: float = 0.0         # slow vibrato frequency wobble (radians of phase)
+    vibrato_fm_rate: float = 0.6
+    vibrato_fm_phase: float = 0.0
 
     @property
     def render_start(self) -> float:
-        """Audio start time (legato notes start slightly before their nominal onset)."""
-        return self.onset - (0.020 if self.legato_from_prev else 0.0)
+        """Audio start time: legato notes start half an attack crossfade before their onset."""
+        return self.onset - (0.5 * self.attack_s if self.legato_from_prev else 0.0)
 
     @property
     def render_end(self) -> float:
-        return self.end + (0.012 if self.legato_to_next else 0.0)
+        """Audio end time: legato notes fade out for half a release after their end."""
+        return self.end + (0.5 * self.release_s if self.legato_to_next else 0.0)
 
 
 @dataclass
@@ -88,6 +101,8 @@ class Breath:
     duration: float
     level: float                    # linear peak amplitude of the noise burst
     pan: float = 0.0
+    center: float = 1200.0          # spectral centre of the breath noise (Hz)
+    width: float = 0.70             # relative bandwidth around the centre
 
 
 @dataclass
@@ -184,6 +199,7 @@ def _build_time_map(score: Score, tempo_points: list[tuple[float, float]], total
     bodies: list[tuple[float, float, float]] = []
     rest_shifts: list[tuple[float, float]] = []
     gap_beats = max(0.0, params.phrase_gap_beats if params is not None else 0.0)
+    keep = float(np.clip(params.rubato_keep if params is not None else 0.0, 0.0, 1.0))
 
     def local_spb(beat: float) -> float:
         """Written seconds per beat at `beat`, honoring later tempo changes."""
@@ -218,8 +234,12 @@ def _build_time_map(score: Score, tempo_points: list[tuple[float, float]], total
                 return t + (raw(beat) - raw(cursor))
             t += raw(a) - raw(cursor)
             if beat < b:
-                frac = (raw(beat) - raw(a)) / max(1e-9, raw(b) - raw(a))
-                return t + frac * (nom(b) - nom(a)) * sc
+                lin_span = nom(b) - nom(a)
+                lin_frac = (nom(beat) - nom(a)) / max(1e-9, lin_span)
+                # keep part of the rubato shape inside the phrase while the phrase end
+                # stays anchored to the nominal grid (so timing never drifts)
+                shift = (raw(beat) - raw(a)) - lin_frac * (raw(b) - raw(a))
+                return t + lin_frac * lin_span * sc + keep * shift
             t += (nom(b) - nom(a)) * sc
             cursor = b
         return t + (raw(beat) - raw(cursor))
@@ -285,7 +305,7 @@ def _make_tempo_points(score: Score, params: StyleParams) -> list[tuple[float, f
 # phrase dynamics
 # ---------------------------------------------------------------------------
 
-def _phrase_levels(score: Score) -> list[tuple[float, float, float, float]]:
+def _phrase_levels(score: Score, dyn_scale: float = 1.0) -> list[tuple[float, float, float, float]]:
     """Return per phrase (peak_db, start_db, end_db, cadence_taper_db)."""
     phrases = score.phrases
     n = len(phrases)
@@ -295,19 +315,21 @@ def _phrase_levels(score: Score) -> list[tuple[float, float, float, float]]:
         if n == 1:
             strength = 0.78
         else:
-            strength = 0.52 + 0.055 * ph.index
+            # phrases lead upward to the climax, then relax; the final phrase is a softer echo
+            strength = 0.46 + 0.055 * ph.index
             strength += 0.05 * (ph.max_pitch - med_pitch) / 2.0
             if ph.is_climax:
                 strength += 0.24
             if ph.index == n - 1:
-                strength = min(strength, 0.70) - 0.07
-        strength = float(np.clip(strength, 0.42, 1.0))
+                strength = min(strength, 0.58) - (0.14 if n >= 3 else 0.06)
+        strength = float(np.clip(strength, 0.38, 1.05))
         peak_db = -8.5 + 7.5 * strength
+        peak_db = DYN_MF + (peak_db - DYN_MF) * float(dyn_scale)
         start_db = peak_db - 2.2 - (0.5 if ph.index == 0 and n > 1 else 0.0)
         end_db = peak_db - 3.0
         taper = 1.6 + (0.5 if ph.is_climax and n > 1 else 0.0)
         if n > 1 and ph.index == n - 1:
-            taper = 2.2
+            taper = 2.4
         out.append((peak_db, start_db, end_db, taper))
     return out
 
@@ -375,7 +397,7 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
     tmap = _build_time_map(score, tempo_points, total_beats, params)
 
     modes, legato_to_next = _plan_articulation(score)
-    levels = _phrase_levels(score)
+    levels = _phrase_levels(score, params.dyn_scale)
 
     # --- per-note timing features -----------------------------------------
     delays = np.zeros(n_notes)       # seconds added to grid time
@@ -446,6 +468,7 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
         min_gap = 0.06 if is_stacc[i] else 0.11
         if onsets[i] - onsets[i - 1] < min_gap:
             onsets[i] = onsets[i - 1] + min_gap
+    onsets[0] = max(0.0, onsets[0])   # the first note cannot start before the file
 
     # --- offsets, articulation envelopes ----------------------------------
     phrase_of_note = np.zeros(n_notes, dtype=int)
@@ -666,7 +689,26 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
             inton += 1.5
         if pn.is_phrase_final:
             inton += 1.0 if ph.cadence == "dominant" else -1.0
-        pn.intonation_cents = inton * params.intonation_scale
+        pn.intonation_cents = (inton + params.dyn_intonation_cents_per_db * (pn.dyn_db - DYN_MF)) * params.intonation_scale
+        if pn.mode == "tongued":
+            # short attack scoop: tongued notes ease up into pitch (deeper on leaps and high notes)
+            prev_pitch = notes[i - 1].pitch if (i > 0 and phrase_of_note[i - 1] == pn.phrase_index) else None
+            base = 4.0
+            if prev_pitch is not None and nt.pitch - prev_pitch >= 2:
+                base += 1.5 * (nt.pitch - prev_pitch)
+            if nt.pitch >= 70:
+                base += 1.5
+            if pn.is_peak:
+                base += 2.0
+            pn.scoop_cents = -float(np.clip(base * rng.uniform(0.7, 1.3), 2.0, 16.0)) * params.scoop_scale
+            pn.scoop_s = float(rng.uniform(0.045, 0.085))
+        elif pn.mode == "legato" and pn.legato_from_prev and i > 0:
+            # slurred arrival: start a little on the side of the previous pitch and settle
+            step = nt.pitch - notes[i - 1].pitch
+            if step != 0:
+                depth = float(np.clip(4.0 + 9.0 * abs(step), 6.0, 32.0)) * rng.uniform(0.75, 1.2)
+                pn.scoop_cents = (-depth if step > 0 else depth) * params.scoop_scale
+                pn.scoop_s = float(rng.uniform(0.055, 0.085))
 
         pn.drift_cents = float(rng.uniform(1.4, 2.8)) * (params.drift_cents / 2.2)
         pn.drift_freq = float(rng.uniform(0.45, 0.9))
@@ -691,13 +733,19 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
             pn.vibrato_ramp = 0.28
             pn.vib_amp_db = (0.10 + 0.030 * depth) * (1.0 if params.dyn_scale > 0 else 0.0)
         pn.vibrato_depth = float(depth)
+        if depth > 0.0:
+            pn.vibrato_fm = float(rng.uniform(0.10, 0.45)) * params.vibrato_irregularity
+            pn.vibrato_fm_rate = float(rng.uniform(0.35, 0.80))
+            pn.vibrato_fm_phase = float(rng.uniform(0.0, 2.0 * np.pi))
 
-        # legato glide out
+        # legato glide out: ease partway toward the next pitch while the crossfade runs
+        # (never all the way: the two notes must not land on the same pitch and cancel)
         if pn.legato_to_next and pn.next_pitch is not None:
             interval = pn.next_pitch - pn.pitch
-            pn.glide_ms = float(np.clip(24.0 + 3.5 * abs(interval), 24.0, 52.0))
+            pn.glide_ms = float(np.clip(18.0 + 2.5 * abs(interval), 20.0, 36.0))
             nxt_note = perf_notes[i + 1]
-            pn.glide_cents = (pn.next_pitch - pn.pitch) * 100.0 + nxt_note.intonation_cents - pn.intonation_cents
+            full = (pn.next_pitch - pn.pitch) * 100.0 + nxt_note.intonation_cents - pn.intonation_cents
+            pn.glide_cents = float(np.clip(0.22 * full, -45.0, 45.0))
 
     # --- refine dynamics-dependent attack/release --------------------------
     for pn in perf_notes:
@@ -706,7 +754,8 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
             pn.attack_s = 0.030 - 0.016 * loud          # 30 ms (soft) .. 14 ms (loud)
             pn.attack_layer_gain = (0.34 + 0.34 * loud) * (1.0 if params.dyn_scale > 0 else 0.0)
         elif pn.mode == "legato":
-            pn.attack_s = 0.050 + 0.012 * (1.0 - loud)
+            # the incoming attack and the previous note's release use the same crossfade
+            pn.attack_s = params.legato_overlap_ms / 1000.0
             pn.attack_layer_gain = 0.0
         elif pn.mode == "staccato":
             pn.attack_s = 0.005
@@ -723,11 +772,17 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
         t_next_start = perf_notes[next_first].onset
         gap = t_next_start - t_prev_end
         if gap >= 0.22:
-            dur = float(np.clip(gap - 0.12, 0.16, 0.36))
-            start = float(t_next_start - dur - min(0.10, gap * 0.18))
-            start = max(start, t_prev_end + 0.05)
-            level = float(rng.uniform(0.0075, 0.0105)) * (0.9 + 0.2 * rng.random())
-            breaths.append(Breath(start=start, duration=dur, level=level, pan=float(rng.uniform(-0.15, 0.15))))
+            want = float(rng.uniform(0.20, 0.36))
+            if phrases[p_i + 1].is_climax:
+                want += 0.03            # a deeper breath before the climax phrase
+            dur = float(np.clip(want, 0.14, max(0.14, min(0.46, gap - 0.16))))
+            lead = float(rng.uniform(0.05, min(0.16, max(0.05, gap * 0.20))))
+            start = float(np.clip(t_next_start - dur - lead, t_prev_end + 0.05, t_next_start - 0.04 - dur))
+            level = float(rng.uniform(0.0065, 0.0110)) * (0.9 + 0.25 * rng.random()) * params.breath_level_scale
+            breaths.append(Breath(
+                start=start, duration=dur, level=level, pan=float(rng.uniform(-0.25, 0.25)),
+                center=float(rng.uniform(850.0, 1550.0)), width=float(rng.uniform(0.55, 0.85)),
+            ))
 
     return Performance(
         score=score, notes=perf_notes, duration=float(duration),
