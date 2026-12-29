@@ -1,0 +1,127 @@
+# clarinet-humanizer
+
+Turn a plain solo-clarinet MIDI into an expressive, human-sounding performance.
+
+Input: one monophonic clarinet line (fixed tempo, flat velocities, no expression).
+Output: two renderings with the same free clarinet sound — a mechanical reference
+(`*_plain`) and the humanized take (`*_expressive`) — plus an expressive MIDI.
+
+Built and tuned on `blue_skip.mid` (39 notes, 4 phrases, Bb major, 100 BPM), but works
+on any solo clarinet MIDI in a similar form (General MIDI program 71, or any single
+melodic track).
+
+## Quick start
+
+```bash
+cd clarinet-humanizer
+python -m venv .venv                 # or: python -m venv --system-site-packages .venv
+.venv/Scripts/python -m pip install -r requirements.txt
+.venv/Scripts/python scripts/fetch_vsco_clarinet.py      # ~66 MB, one time
+.venv/Scripts/python scripts/humanize.py work/blue_skip.mid --out outputs/blue_skip
+```
+
+On Linux/macOS use `.venv/bin/python`. `ffmpeg` and `ffprobe` must be on `PATH`
+(loudness normalization and MP3 encoding). On Windows the `clarinet-humanizer` venv
+can borrow the system packages with `python -m venv --system-site-packages .venv`.
+
+### Outputs (in `--out`, default `outputs/<stem>/`)
+
+| File | What it is |
+|---|---|
+| `<stem>_plain.wav` / `.mp3` | Mechanical reference: written tempo, uniform velocity, same sound and reverb |
+| `<stem>_expressive.wav` / `.mp3` | Humanized performance |
+| `<stem>_expressive.mid` | Performance MIDI: tempo map, velocities, CC11 expression, pitch bend |
+| `<stem>_report.json` | Timing, dynamics, articulation, intonation, breaths, tempo map |
+
+Both WAVs are normalized to −16 LUFS (static gain, peak ≤ −1 dBFS); MP3 is 192 kbps.
+
+### Options
+
+```
+--out DIR            output folder (default outputs/<stem>)
+--assets DIR         sample folder (default assets/vsco_clarinet)
+--stem NAME          output file stem
+--lufs N             target loudness (default -16 LUFS)
+--seed N             random seed for performance variation
+--tempo-rubato X     rubato amount, 0..1.5 (1 = default)
+--vibrato X          vibrato amount, 0..2 (1 = default)
+--micro-timing MS    random onset jitter std-dev in ms (default 7.5)
+--phrase-gap BEATS   extra gap inserted between phrases (default 0.45)
+--no-plain           skip the plain reference
+--no-mp3             skip MP3 encoding
+```
+
+## How it works
+
+1. **Score analysis** (`clarinet_humanizer/score.py`) — parses the MIDI into notes, key
+   (key signature or Krumhansl profile), meter, bars and phrases (split at rests and
+   cadences), and marks each phrase's peak note and the climax phrase.
+2. **Performance planning** (`performance.py`) — `plan_performance(score, StyleParams)`:
+   - *Articulation*: legato slur inside motifs, soft tonguing at phrase attacks and
+     after leaps, short staccato for the piece's very short staccato notes.
+   - *Dynamics*: per-phrase arcs that rise to the melodic peak and relax at the
+     cadence, phrase-level contrast (climax loudest), final note morendo.
+   - *Timing*: expressive tempo map with phrase broadening, cadence ritardando,
+     agogic accents, small random micro-timing; phrase bodies are renormalized so the
+     whole piece does not drift, and short breaths are inserted in rests between
+     phrases. The final note is held and released freely.
+   - *Pitch*: gentle intonation drift, vibrato on longer notes, legato glides/scoops
+     between slurred notes and into downbeats.
+   - `plan_plain()` builds the mechanical reference with the same note timings and a
+     constant dynamic, so the comparison isolates humanization, not the sound set.
+3. **Rendering** (`sampler.py`) — a small NumPy/SciPy clarinet sampler for the VSCO 2
+   CE samples. Per note it plays the **single** sustain layer closest to that note's
+   mean dynamic (the three layers are separate recordings of the same notes and
+   cancel if summed), with continuous loudness gain, vibrato, pitch curves and
+   envelopes in software. Tongued notes get a short staccato attack transient;
+   staccato notes use a single staccato layer; phrases are joined legato with short
+   crossfades; synthesized breath noise fills rest gaps; a synthetic stereo room
+   impulse response adds a light space. Samples are tuning-corrected at load
+   (harmonic-FFT pitch detection + polyphase resampling).
+4. **Finishing** (`audio.py`) — decode, measure integrated loudness with ffmpeg
+   `loudnorm`, normalize with static gain, encode MP3 with `libmp3lame`.
+5. **Expressive MIDI** (`midi_writer.py`) — writes the humanized timing, velocities,
+   CC11 and pitch bend to a standard MIDI file.
+
+## Sound library
+
+[VSCO 2 Community Edition](https://github.com/sgossner/VSCO-2-CE) solo clarinet
+(`Woodwinds/Clarinet/`), Versilian Studios, **CC0 1.0**. The repo does not commit the
+audio; `scripts/fetch_vsco_clarinet.py` downloads the 97 WAVs (33 long sustains and 64
+staccato notes, 44.1 kHz stereo) into `assets/vsco_clarinet/`.
+
+## Diagnostics
+
+| Script | Use |
+|---|---|
+| `scripts/dump_score.py PIECE.mid` | Print notes, bars, phrases, peaks and cadences |
+| `scripts/evaluate.py OUTPUT_DIR` | Plain vs expressive audio metrics (loudness, brightness, pitch stability) |
+| `scripts/check_pitch.py OUTPUT_DIR` | Tuning of every note against its intended pitch |
+| `scripts/inspect_audio.py OUTPUT_DIR` | Per-note levels/brightness, breaths, level tracking and `analysis.png` |
+
+## Layout
+
+```
+clarinet_humanizer/
+  score.py        MIDI -> notes, key, bars, phrases
+  performance.py  Score -> Performance (timing, dynamics, articulation, pitch)
+  sampler.py      Performance -> stereo float audio (VSCO samples, reverb, breaths)
+  audio.py        loudness normalization, MP3, ffprobe helpers
+  midi_writer.py  Performance -> expressive .mid
+  pipeline.py     end-to-end orchestration + report
+scripts/
+  humanize.py             CLI
+  fetch_vsco_clarinet.py  sample downloader
+  dump_score.py, evaluate.py, check_pitch.py, inspect_audio.py
+assets/vsco_clarinet/     downloaded samples (gitignored)
+work/                     local inputs and caches (gitignored)
+outputs/                  rendered results (gitignored)
+```
+
+## Notes and limits
+
+- Built for a single monophonic solo clarinet line; chords or multiple instruments are
+  not handled.
+- Sample roots cover 11 pitches; other notes are resampled from the nearest root
+  (up to a few semitones), which is fine for a clarinet's even timbre.
+- `blue_skip.mid` is the development test case; its rendered outputs are not committed.

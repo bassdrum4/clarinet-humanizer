@@ -1,0 +1,7 @@
+.venv/
+work/
+tools/
+assets/
+outputs/
+*.pyc
+__pycache__/
