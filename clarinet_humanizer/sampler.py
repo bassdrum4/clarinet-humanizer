@@ -538,7 +538,7 @@ def render_performance(perf: Performance, samples: SampleSet, sr: int = SR,
             _render_staccato(pn, perf, samples, buf, rng, sr)
         else:
             _render_sustain(pn, perf, samples, buf, rng, sr)
-    if perf.breaths:                      # empty unless StyleParams.breaths is on
+    if perf.breaths:                      # plan_performance fills this only if StyleParams.breaths is on
         _add_breaths(buf, perf, sr, rng)
 
     sos_hp = butter(2, 32.0, btype="highpass", fs=sr, output="sos")

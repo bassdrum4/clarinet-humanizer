@@ -41,6 +41,7 @@ class StyleParams:
     rubato_keep: float = 1.0                  # rubato shape kept inside phrase bodies (0..1)
     # tone
     dyn_brightness: float = 0.52              # high-shelf tilt per dB of dynamic (0 = off)
+
     # breath noise (off by default: a listener picked out the synthesized breaths)
     breaths: bool = False                     # synth breath noise in phrase gaps
     breath_level_scale: float = 1.05          # level multiplier when breaths are on

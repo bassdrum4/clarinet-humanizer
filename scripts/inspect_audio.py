@@ -65,17 +65,20 @@ def main() -> None:
         print(f"phrase {ph}: mean rms {np.mean([r[1] for r in sel]):.1f} dBFS, mean centroid {np.mean([r[2] for r in sel]):.0f} Hz, planned dyn {np.mean([r[0]['dyn_db'] for r in sel]):+.1f}")
 
     # breaths: RMS in the breath window (expressive) vs same gap in plain
-    print("== breaths ==")
-    for br in rep["breaths"]:
-        a, b = br["start"], br["start"] + br["duration"]
-        r_b, _, _ = metrics(me, sr, a, b)
-        r_p, _, _ = metrics(out["plain"][0].mean(axis=1), out["plain"][1], a, b)
-        print(f"  t={a:.2f}..{b:.2f}s expressive {r_b:.1f} dBFS, plain same window {r_p:.1f} dBFS")
-    # gap silencing check (after phrase end before breath)
-    for br in rep["breaths"]:
-        a = br["start"] - 0.18
-        r_g, _, _ = metrics(me, sr, a, br["start"] - 0.02)
-        print(f"  pre-breath gap t={a:.2f}: {r_g:.1f} dBFS")
+    if rep["breaths"]:
+        print("== breaths ==")
+        for br in rep["breaths"]:
+            a, b = br["start"], br["start"] + br["duration"]
+            r_b, _, _ = metrics(me, sr, a, b)
+            r_p, _, _ = metrics(out["plain"][0].mean(axis=1), out["plain"][1], a, b)
+            print(f"  t={a:.2f}..{b:.2f}s expressive {r_b:.1f} dBFS, plain same window {r_p:.1f} dBFS")
+        # gap silencing check (after phrase end before breath)
+        for br in rep["breaths"]:
+            a = br["start"] - 0.18
+            r_g, _, _ = metrics(me, sr, a, br["start"] - 0.02)
+            print(f"  pre-breath gap t={a:.2f}: {r_g:.1f} dBFS")
+    else:
+        print("== breaths: none (off by default) ==")
 
     # ---- figure ----
     fig, axes = plt.subplots(4, 2, figsize=(16, 12), sharex="col")
