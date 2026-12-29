@@ -59,8 +59,8 @@ def main() -> None:
     cent = np.array([c for _, _, c, _ in rows])
     print(f"corr(planned dyn, measured rms) = {np.corrcoef(dp, rms)[0,1]:.3f}")
     print(f"corr(planned dyn, centroid)     = {np.corrcoef(dp, cent)[0,1]:.3f}")
-    # phrase-level averages
-    for ph in range(4):
+    # phrase-level averages (only the phrases this score actually has)
+    for ph in sorted({r[0]["phrase"] for r in rows}):
         sel = [r for r in rows if r[0]["phrase"] == ph]
         print(f"phrase {ph}: mean rms {np.mean([r[1] for r in sel]):.1f} dBFS, mean centroid {np.mean([r[2] for r in sel]):.0f} Hz, planned dyn {np.mean([r[0]['dyn_db'] for r in sel]):+.1f}")
 
