@@ -523,7 +523,7 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
             written_dur = float(tmap(nt.start_beat + nt.dur_beats) - tmap(nt.start_beat))
             if is_final:
                 end = onsets[i] + written_dur * 1.03
-                rel = 0.13
+                rel = float(params.final_release_s)
             else:
                 end = onsets[i] + written_dur * float(rng.uniform(0.95, 1.0))
                 rel = 0.075
@@ -650,17 +650,27 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
         if pn.mode == "staccato":
             continue
         span = max(0.05, pn.end - pn.onset)
+        lo = np.searchsorted(tgrid, pn.onset)
+        if pn.is_final:
+            # morendo across the note, held through the release tail to the end of the grid:
+            # the smoothed curve falls all the way and never bends back up
+            t_hold = min(float(tgrid[-1]), pn.end + float(pn.release_s))
+            hi = np.searchsorted(tgrid, t_hold)
+            if hi <= lo:
+                continue
+            u = (tgrid[lo:hi] - pn.onset) / max(0.05, t_hold - pn.onset)
+            shape = params.final_swell_scale * np.sin(np.pi * np.clip(u / 0.50, 0.0, 1.0))
+            shape -= params.final_morendo_db * _smoothstep((u - 0.16) / 0.84)
+            dyn[lo:hi] += shape
+            dyn[hi:] += shape[-1]
+            continue
         if span < 0.50:
             continue
-        lo = np.searchsorted(tgrid, pn.onset)
         hi = np.searchsorted(tgrid, min(pn.end, tgrid[-1]))
         if hi <= lo:
             continue
         u = (tgrid[lo:hi] - pn.onset) / span
-        if pn.is_final:
-            shape = params.final_swell_scale * np.sin(np.pi * np.clip(u / 0.50, 0.0, 1.0))
-            shape -= params.final_morendo_db * _smoothstep((u - 0.16) / 0.84)
-        elif pn.is_phrase_final:
+        if pn.is_phrase_final:
             taper = levels[pn.phrase_index][3]
             shape = 0.35 * params.note_swell_scale * np.sin(np.pi * np.clip(u / 0.45, 0.0, 1.0))
             shape -= taper * _smoothstep((u - 0.42) / 0.58)
@@ -784,7 +794,11 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
             pn.attack_s = 0.005
             pn.attack_layer_gain = 0.0
         if pn.is_final:
-            pn.release_s = float(params.final_release_s)
+            if pn.mode != "staccato":
+                # long notes get the soft final release, clamped to the note span; a staccato
+                # final note keeps its own short release (its buffer is shorter than 0.30 s)
+                span = max(0.02, pn.end - pn.onset)
+                pn.release_s = min(float(params.final_release_s), 0.6 * span)
             pn.attack_layer_gain *= float(params.final_attack_scale)
             if pn.mode == "tongued":
                 pn.attack_s = max(pn.attack_s, 0.032)

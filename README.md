@@ -70,10 +70,12 @@ Both WAVs are normalized to −16 LUFS (static gain, peak ≤ −1 dBFS); MP3 is
      climax relaxes into a softer echo (a climax in the last phrase stays loudest).
      The dynamic curve is blended smoothly across notes: note accents and long-note
      swells are gentle, and a Gaussian smoothing pass removes abrupt per-note steps.
-     The final note is a plain morendo (no opening swell) with a longer soft release.
-     Dynamics also shape tone continuously: louder is brighter, softer is only a
-     little darker (a gentle high-shelf tilt that follows the loudness curve in
-     time); the final note lifts slightly as it fades so the ending stays light.
+     The final note is a plain morendo (no opening swell), held through a longer
+     soft release (a final staccato note keeps its short release). Dynamics also
+     shape tone continuously: louder is brighter, softer is only a little darker
+     (a gentle high-shelf tilt that follows the loudness curve in time; the plain
+     reference gets no tilt); the final note lifts slightly as it fades so the
+     ending stays light.
    - *Timing*: expressive tempo map with phrase broadening, cadence ritardando,
      agogic accents, small random micro-timing; each phrase keeps its rubato shape
      (`rubato_keep`, default 1.0 keeps all of it) while its end stays anchored to the

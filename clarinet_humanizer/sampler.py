@@ -379,13 +379,16 @@ def _render_sustain(pn: PerfNote, perf: Performance, S: SampleSet, buf: np.ndarr
 
     # dynamics -> brightness, following the loudness curve in time: louder is brighter, softer is
     # only a little darker; the final note lifts gently as it fades (light, sweet ending)
-    tilt_t = brightness_tilt(D_t, perf.params)
-    if perf.kind == "expressive" and (pn.is_final or pn.is_phrase_final):
-        u_end = np.clip((t - pn.onset) / max(1e-3, pn.end - pn.onset), 0.0, 1.0)
-        if pn.is_final:
-            tilt_t = tilt_t + float(perf.params.ending_lighten_db) * _smoothstep(u_end)
-        else:
-            tilt_t = tilt_t + float(perf.params.phrase_end_lighten_db) * _smoothstep((u_end - 0.35) / 0.65)
+    if perf.kind == "expressive":
+        tilt_t = brightness_tilt(D_t, perf.params)
+        if pn.is_final or pn.is_phrase_final:
+            u_end = np.clip((t - pn.onset) / max(1e-3, pn.end - pn.onset), 0.0, 1.0)
+            if pn.is_final:
+                tilt_t = tilt_t + float(perf.params.ending_lighten_db) * _smoothstep(u_end)
+            else:
+                tilt_t = tilt_t + float(perf.params.phrase_end_lighten_db) * _smoothstep((u_end - 0.35) / 0.65)
+    else:
+        tilt_t = np.zeros_like(D_t, dtype=np.float64)
     if float(np.max(np.abs(tilt_t))) > 1e-4:
         sos_shelf = butter(1, 1800.0, btype="lowpass", fs=sr, output="sos")
         low = sosfilt(sos_shelf, out, axis=0)
