@@ -25,27 +25,28 @@ class StyleParams:
     dyn_range_lo: float = -15.0
     dyn_range_hi: float = 0.4
     # pitch expression
-    vibrato_scale: float = 1.10
-    intonation_scale: float = 1.10
+    vibrato_scale: float = 0.50           # gentle classical-clarinet vibrato (straight tone with a hint of movement)
+    intonation_scale: float = 1.30
     drift_cents: float = 2.2
     scoop_scale: float = 1.15                 # attack and slur-arrival scoops
     dyn_intonation_cents_per_db: float = 0.30 # louder notes sit slightly sharper
     vibrato_irregularity: float = 1.0         # slow frequency wobble of the vibrato
     # articulation
-    tongue_gap_ms: float = 22.0
-    legato_overlap_ms: float = 56.0           # equal-power crossfade between slurred notes
+    tongue_gap_ms: float = 30.0
+    legato_overlap_ms: float = 50.0           # equal-power crossfade between slurred notes
     staccato_fraction: float = 0.34           # staccato length as a part of the slot to the next note
     staccato_min_s: float = 0.055
     staccato_max_s: float = 0.09
     breath_min_gap_s: float = 0.30
     # phrasing
-    phrase_gap_beats: float = 0.45
+    phrase_gap_beats: float = 0.30
     rubato_keep: float = 1.0                  # rubato shape kept inside phrase bodies (0..1)
     # dynamics blending
     accent_scale: float = 0.45                # strength of the short accent bump on each note
     dyn_smooth_s: float = 0.09                # gaussian smoothing of the dynamic curve (s)
     note_swell_scale: float = 0.45            # messa di voce swell inside long notes
     drift_db: float = 0.10                    # slow random dynamic drift (dB)
+    register_dyn_db_per_semitone: float = 0.45  # higher notes carry more: natural register loudness (dB/semitone, capped)
     final_swell_scale: float = 0.0            # opening swell on the final note
     final_morendo_db: float = 5.0             # total fade of the final note (dB)
     final_release_s: float = 0.30             # release fade of the final note (s)
@@ -234,9 +235,9 @@ def _build_time_map(score: Score, tempo_points: list[tuple[float, float]], total
         if b - a >= 0.05:
             scale = 1.0
             if n > 1 and ph.is_climax:
-                scale = 1.005
+                scale = 1.002
             if n > 1 and k == n - 1:
-                scale = 1.015
+                scale = 1.006
             bodies.append((a, b, scale))
         if k + 1 < n:
             cum_gap += gap_beats * local_spb(ph.end_beat)
@@ -335,7 +336,10 @@ def _phrase_levels(score: Score, dyn_scale: float = 1.0) -> list[tuple[float, fl
             strength = 0.46 + 0.055 * ph.index
             strength += 0.05 * (ph.max_pitch - med_pitch) / 2.0
             if ph.is_climax:
-                strength += 0.24
+                # A full climax lift only when the phrase's top pitch is not already reached by
+                # another phrase; a repeated phrase that revisits the same top note gets a small lift.
+                shared_top = any(q.max_pitch >= ph.max_pitch for q in phrases if q.index != ph.index)
+                strength += 0.06 if shared_top else 0.24
             elif ph.index == n - 1:
                 # a closing phrase that is not the climax relaxes into a softer echo
                 strength = min(strength, 0.58) - (0.14 if n >= 3 else 0.06)
@@ -355,8 +359,25 @@ def _phrase_levels(score: Score, dyn_scale: float = 1.0) -> list[tuple[float, fl
 # articulation planner
 # ---------------------------------------------------------------------------
 
+def _short_step_pair(prev: ScoreNote, nt: ScoreNote) -> bool:
+    """True for a short step that follows a short or dotted note: a slurred pair."""
+    if prev.dur_beats > 0.75 or nt.dur_beats > 0.60:
+        return False
+    if abs(nt.start_beat - prev.end_beat) > 0.12:
+        return False                      # a rest or a big gap: cannot slur across it
+    frac = nt.start_beat - float(np.floor(nt.start_beat))
+    if frac < 0.08 or frac > 0.92:
+        return False                      # the second note lands on a beat: give it a fresh tongue
+    return True
+
+
 def _plan_articulation(score: Score) -> tuple[list[str], list[bool]]:
-    """Return (mode per note, legato_to_next per note)."""
+    """Return (mode per note, legato_to_next per note).
+
+    A MIDI score carries no slurs, so most notes are lightly tongued (the natural clarinet
+    default).  Only short stepwise notes that fall inside a beat group are slurred as a small
+    pair or group; repeated notes, leaps, downbeats and long notes are always tongued.
+    """
     bar_beats = score.bar_beats
     n_notes = len(score.notes)
     modes = ["tongued"] * n_notes
@@ -382,11 +403,10 @@ def _plan_articulation(score: Score) -> tuple[list[str], list[bool]]:
                 modes[i] = "tongued"
             elif is_downbeat:
                 modes[i] = "tongued"
-            elif prev.dur_beats >= 1.25 and min(bib - round(bib), 0.0) > -0.06:
-                # after a long note, a note on a beat gets a fresh tongue; off-beat notes slur
-                modes[i] = "tongued" if abs(bib - round(bib)) < 0.06 else "legato"
-            else:
+            elif abs(interval) <= 2 and _short_step_pair(prev, nt):
                 modes[i] = "legato"
+            else:
+                modes[i] = "tongued"
     legato_to_next = [False] * n_notes
     for ph in score.phrases:
         idxs = ph.note_indices
@@ -522,7 +542,7 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
             # phrase-final note
             written_dur = float(tmap(nt.start_beat + nt.dur_beats) - tmap(nt.start_beat))
             if is_final:
-                end = onsets[i] + written_dur * 1.03
+                end = onsets[i] + written_dur * 1.0
                 rel = float(params.final_release_s)
             else:
                 end = onsets[i] + written_dur * float(rng.uniform(0.95, 1.0))
@@ -598,6 +618,7 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
     dyn = base_db.copy()
 
     # --- note accents (smooth bumps centered on each note) -----------------
+    med_pitch = float(np.median([nt.pitch for nt in notes]))
     for i, pn in enumerate(perf_notes):
         nt = notes[i]
         ph = phrases[pn.phrase_index]
@@ -644,6 +665,11 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
             tt = tgrid[lo:hi]
             bump = 0.5 * (1.0 + np.cos(np.pi * (tt - center) / half))
             dyn[lo:hi] += acc * bump
+            # natural register loudness: notes above the piece's median pitch carry more,
+            # notes below it sit back (a physical clarinet trait, independent of accents)
+            reg = float(np.clip(params.register_dyn_db_per_semitone * (nt.pitch - med_pitch), -3.5, 3.5))
+            if abs(reg) > 1e-6:
+                dyn[lo:hi] += reg * bump
 
     # --- long-note shapes (messa di voce / phrase endings / final morendo) --
     for i, pn in enumerate(perf_notes):
@@ -711,7 +737,7 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
         nt = notes[i]
         ph = phrases[pn.phrase_index]
         # expressive intonation
-        inton = float(rng.normal(0.0, 2.0))
+        inton = float(rng.normal(0.0, 2.4))
         deg = score.scale_degree(nt.pitch)
         if score.mode == "major" and deg == 11:
             if i + 1 < n_notes and notes[i + 1].pitch - nt.pitch == 1 and phrase_of_note[i + 1] == pn.phrase_index:
@@ -764,7 +790,7 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
             pn.vibrato_rate = 4.70 if pn.is_final else float(rng.uniform(4.75, 5.30))
             pn.vibrato_delay = float(rng.uniform(0.15, 0.23))
             pn.vibrato_ramp = 0.28
-            pn.vib_amp_db = (0.10 + 0.030 * depth) * (1.0 if params.dyn_scale > 0 else 0.0)
+            pn.vib_amp_db = (0.05 + 0.020 * depth) * (1.0 if params.dyn_scale > 0 else 0.0)
         pn.vibrato_depth = float(depth)
         if depth > 0.0:
             pn.vibrato_fm = float(rng.uniform(0.10, 0.45)) * params.vibrato_irregularity
@@ -784,8 +810,8 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
     for pn in perf_notes:
         loud = float(np.clip((pn.dyn_db - params.dyn_range_lo) / (params.dyn_range_hi - params.dyn_range_lo), 0.0, 1.0))
         if pn.mode == "tongued":
-            pn.attack_s = 0.030 - 0.016 * loud          # 30 ms (soft) .. 14 ms (loud)
-            pn.attack_layer_gain = (0.34 + 0.34 * loud) * (1.0 if params.dyn_scale > 0 else 0.0)
+            pn.attack_s = 0.046 - 0.014 * loud          # 46 ms (soft) .. 32 ms (loud): a soft, round tongue
+            pn.attack_layer_gain = (0.18 + 0.22 * loud) * (1.0 if params.dyn_scale > 0 else 0.0)
         elif pn.mode == "legato":
             # the incoming attack and the previous note's release use the same crossfade
             pn.attack_s = params.legato_overlap_ms / 1000.0
@@ -801,7 +827,7 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
                 pn.release_s = min(float(params.final_release_s), 0.6 * span)
             pn.attack_layer_gain *= float(params.final_attack_scale)
             if pn.mode == "tongued":
-                pn.attack_s = max(pn.attack_s, 0.032)
+                pn.attack_s = max(pn.attack_s, 0.042)
 
     # --- breaths between phrases (opt-in; off by default) ------------------
     breaths: list[Breath] = []
@@ -846,7 +872,7 @@ def plan_plain(score: Score, params: StyleParams | None = None) -> Performance:
         perf_notes.append(PerfNote(
             score_index=i, pitch=nt.pitch, onset=float(onset), end=float(end), mode="tongued",
             legato_from_prev=False, legato_to_next=False, next_pitch=None, next_onset=None,
-            dyn_db=DYN_MF, attack_s=0.020, release_s=0.045, attack_layer_gain=0.40,
+            dyn_db=DYN_MF, attack_s=0.024, release_s=0.045, attack_layer_gain=0.32,
             intonation_cents=0.0, drift_cents=0.0, drift_freq=0.6, drift_phase=0.0,
             vibrato_rate=5.0, vibrato_depth=0.0, vibrato_delay=0.2, vibrato_ramp=0.25,
             vib_amp_db=0.0, glide_ms=0.0, glide_cents=0.0,

@@ -49,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
           f"{score.mode} tonic {score.tonic}, program {score.program}")
     samples = load_samples(assets)
     plain_perf = plan_plain(score, params)
-    plain_audio = render_performance(plain_perf, samples, reverb_wet=0.24, seed=params.seed + 17)
+    plain_audio = render_performance(plain_perf, samples, seed=params.seed + 17)
     plain_wav = out / f"{stem}_plain.wav"
     stats = normalize_to_wav(plain_audio, SR, plain_wav, target_lufs=args.lufs)
     print(f"  plain: {float(stats.get('input_i', 0.0)):.2f} LUFS, planned {plain_perf.duration:.3f}s -> {plain_wav}")

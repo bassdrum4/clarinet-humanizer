@@ -70,6 +70,39 @@ def _steady_start(x: np.ndarray, sr: int, plateau: float) -> float:
     return float(np.clip(best, 0.12, 1.1))
 
 
+def _harmonic_stats(x: np.ndarray, sr: int, f0: float) -> tuple[float, float]:
+    """(harmonic richness in dB, fundamental share) of the steady part of a sustain recording.
+
+    Richness is the share of energy in H2..H8 (dB); the fundamental share tells whether the
+    recording still has a normal clarinet tone (fundamental strongest) or is octave-heavy.
+    """
+    a = int(1.2 * sr)
+    b = min(len(x) - int(0.15 * sr), a + int(1.2 * sr))
+    mono = x[a:b].mean(axis=1).astype(np.float64)
+    if len(mono) < 2048:
+        return -60.0, 1.0
+    n_fft = 1 << 16
+    spec = np.abs(np.fft.rfft(mono * np.hanning(len(mono)), n=n_fft)) ** 2
+    freqs = np.fft.rfftfreq(n_fft, 1.0 / sr)
+    h1 = 0.0
+    upper = 0.0
+    for k in range(1, 9):
+        tgt = f0 * k
+        if tgt > sr * 0.45:
+            break
+        lo = np.searchsorted(freqs, tgt * 0.97)
+        hi = np.searchsorted(freqs, tgt * 1.03)
+        e = float(spec[lo:hi].sum())
+        if k == 1:
+            h1 = e
+        else:
+            upper += e
+    tot = h1 + upper
+    if tot <= 0:
+        return -60.0, 1.0
+    return float(10.0 * np.log10(max(upper / tot, 1e-9))), float(h1 / tot)
+
+
 def _harmonic_cents(mono: np.ndarray, sr: int, f0: float, harmonics=(1, 2, 3, 4, 5)) -> tuple[float, float]:
     """Estimate tuning deviation (cents) from the strongest harmonic peak near k*f0."""
     n = len(mono)
@@ -124,9 +157,36 @@ class SampleSet:
     steady_off: dict[tuple[int, int], float]
     roots: list[int]
     tuning_cents: dict[tuple, float] = field(default_factory=dict)
+    richness: dict[tuple[int, int], float] = field(default_factory=dict)
+    fundamental_share: dict[tuple[int, int], float] = field(default_factory=dict)
+    max_root_shift: int = 4             # largest pitch shift (semitones) allowed when choosing a root
+    root_shift_penalty: float = 1.5     # richness (dB) a root must gain per semitone of shift
+    octave_heavy_penalty: float = 12.0  # richness penalty when the fundamental is weaker than the harmonics
 
-    def nearest_root(self, pitch: int) -> int:
-        return min(self.roots, key=lambda r: (abs(r - pitch), r))
+    def nearest_root(self, pitch: int, layer: int = 3) -> int:
+        """Root whose sustain is harmonically richest for this pitch within a small pitch shift.
+
+        The VSCO sustains differ a lot from root to root: some are full and reedy (A#3, D4, F4...),
+        while D4/F4 on the low roots are nearly pure fundamentals.  Pick the richest recording
+        among the roots within `max_root_shift` semitones, with a penalty per semitone so a
+        slightly duller native root still beats a large shift, and skip octave-heavy samples
+        whose 2nd harmonic rivals the fundamental (they sound an octave too high).  Ties go
+        to the nearest root.
+        """
+        cands = [r for r in self.roots if abs(r - pitch) <= self.max_root_shift]
+        if not cands:
+            return min(self.roots, key=lambda r: (abs(r - pitch), r))
+
+        def score(r: int) -> float:
+            rich = self.richness.get((r, layer))
+            if rich is None:
+                vals = [self.richness[(r, l)] for l in (3, 2, 1) if (r, l) in self.richness]
+                rich = max(vals) if vals else -30.0
+            h1_share = self.fundamental_share.get((r, layer), 1.0)
+            pen = self.octave_heavy_penalty if h1_share < 0.45 else 0.0
+            return rich - self.root_shift_penalty * abs(r - pitch) - pen
+
+        return max(cands, key=lambda r: (score(r), -abs(r - pitch), -r))
 
 
 def load_samples(assets_dir: str | Path, sr: int = SR) -> SampleSet:
@@ -158,6 +218,8 @@ def load_samples(assets_dir: str | Path, sr: int = SR) -> SampleSet:
                 stac_raw[(root, layer, rr)] = x
 
     tuning: dict[tuple, float] = {}
+    richness: dict[tuple, float] = {}
+    h1_share: dict[tuple, float] = {}
     for (root, layer), x in raw_sus.items():
         # The VSCO sustain layers are close to A440 but a few cents apart; tune each
         # recording to the nominal pitch of its root so notes sit reliably in tune.
@@ -173,6 +235,7 @@ def load_samples(assets_dir: str | Path, sr: int = SR) -> SampleSet:
         target = REF_RMS * 10 ** (LAYER_DB[layer - 1] / 20.0)
         sus[(root, layer)] = (x * (target / max(plateau, 1e-9))).astype(np.float32)
         steady[(root, layer)] = _steady_start(x, sr, plateau)
+        richness[(root, layer)], h1_share[(root, layer)] = _harmonic_stats(x, sr, f0)
 
     # normalize stac samples; trim leading silence; centre their (naturally scooped) tuning
     stac: dict[tuple[int, int, int], np.ndarray] = {}
@@ -205,7 +268,8 @@ def load_samples(assets_dir: str | Path, sr: int = SR) -> SampleSet:
                     if (root, alt, rr) in stac:
                         stac[(root, layer, rr)] = stac[(root, alt, rr)].copy()
                         break
-    return SampleSet(sr=sr, sus=sus, stac=stac, steady_off=steady, roots=roots, tuning_cents=tuning)
+    return SampleSet(sr=sr, sus=sus, stac=stac, steady_off=steady, roots=roots, tuning_cents=tuning,
+                     richness=richness, fundamental_share=h1_share)
 
 
 # ---------------------------------------------------------------------------
@@ -220,6 +284,19 @@ def amp_at(D_db: float) -> float:
 def nearest_layer(D_db: float) -> int:
     """Layer number (1..3) whose natural dynamic is closest to D_db."""
     return int(np.argmin(np.abs(LAYER_DB - float(D_db)))) + 1
+
+
+def sustain_layer(D_db: float) -> int:
+    """Sustain layer used for every dynamic level.
+
+    VSCO's three sustain layers are separate recordings whose brightness rises steeply with
+    layer: layer 1 is nearly a pure fundamental on several roots (3rd harmonic 40 dB down)
+    and layer 2 is still mellow, while layer 3 carries the full clarinet harmonics.  Soft
+    clarinet notes are not sine tones, so every sustain is played from the rich layer 3 and
+    the planned dynamic is reached with gain (plus the small dynamic brightness shelf),
+    which also keeps the timbre consistent from note to note.
+    """
+    return 3
 
 
 def layer_gain(D_db: float, layer: int) -> float:
@@ -340,19 +417,22 @@ def _render_sustain(pn: PerfNote, perf: Performance, S: SampleSet, buf: np.ndarr
     if n <= 16:
         return
     t = t0 + np.arange(n, dtype=np.float64) / sr
-    root = S.nearest_root(pn.pitch)
     cents = pitch_cents(pn, t)
-    rate = np.power(2.0, ((pn.pitch - root) + cents / 100.0) / 12.0) * (S.sr / sr)
     D_t = np.interp(t, perf.dyn_grid_t, perf.dyn_grid_db)
     D = D_t + _vib_amp_db(pn, t)
 
-    # choose the single sustain layer closest to the note's average dynamic level
+    # choose the single sustain layer closest to the note's average dynamic level (layer 2 up to
+    # mf, layer 3 above), then the root with the richest, most clarinet-like sustain near the pitch;
+    # if that root's layer 2 is particularly dull (low roots), play the note from its layer 3
     a_i = int(np.clip((pn.onset - t0) * sr, 0, n - 1))
     b_i = int(np.clip((pn.end - t0) * sr, a_i + 1, n))
     d_mean = float(np.mean(D_t[a_i:b_i]))
-    layer = nearest_layer(d_mean)
+    layer = sustain_layer(d_mean)
+    root = S.nearest_root(pn.pitch, layer)
     if (root, layer) not in S.sus:
-        layer = min(k for k in (1, 2, 3) if (root, k) in S.sus)
+        root = min(S.roots, key=lambda r: (abs(r - pn.pitch), r))
+        layer = next((k for k in (3, 2, 1) if (root, k) in S.sus), layer)
+    rate = np.power(2.0, ((pn.pitch - root) + cents / 100.0) / 12.0) * (S.sr / sr)
     smp = S.sus[(root, layer)]
     start = S.steady_off[(root, layer)] * S.sr
     pos = start + np.concatenate([[0.0], np.cumsum(rate[:-1])])
@@ -398,7 +478,7 @@ def _render_sustain(pn: PerfNote, perf: Performance, S: SampleSet, buf: np.ndarr
     # attack transient from a staccato sample for tongued notes
     if pn.mode == "tongued" and pn.attack_layer_gain > 0.0:
         d_on = float(np.interp(pn.onset + 0.04, perf.dyn_grid_t, perf.dyn_grid_db))
-        l_atk = nearest_layer(d_on)
+        l_atk = sustain_layer(d_on)
         rr = 1 if rng.random() < 0.5 else 2
         smp_a = S.stac.get((root, l_atk, rr))
         if smp_a is None:
@@ -520,8 +600,8 @@ def _add_breaths(buf: np.ndarray, perf: Performance, sr: int, rng: np.random.Gen
             buf[i0:i1] += sig[: i1 - i0]
 
 
-def make_room_ir(sr: int = SR, rt60: float = 1.35, predelay: float = 0.018,
-                 length: float = 2.4, seed: int = 7) -> np.ndarray:
+def make_room_ir(sr: int = SR, rt60: float = 0.90, predelay: float = 0.012,
+                 length: float = 1.5, seed: int = 7) -> np.ndarray:
     rng = np.random.default_rng(seed)
     n = int(length * sr)
     t = np.arange(n, dtype=np.float64) / sr
@@ -537,7 +617,7 @@ def make_room_ir(sr: int = SR, rt60: float = 1.35, predelay: float = 0.018,
         early[idx, 1] += gain * math.sqrt(0.5 * (1.0 + pan))
     noise = rng.normal(0.0, 1.0, (n, 2))
     env = np.where(t >= predelay, 10 ** (-3.0 * (t - predelay) / rt60), 0.0)
-    sos_lp = butter(2, 3200.0, btype="lowpass", fs=sr, output="sos")
+    sos_lp = butter(2, 4200.0, btype="lowpass", fs=sr, output="sos")
     low = sosfilt(sos_lp, noise, axis=0)
     high = noise - low
     tail = (low * env[:, None] + high * (env[:, None] ** 1.5) * 0.8) * 0.55
@@ -548,12 +628,79 @@ def make_room_ir(sr: int = SR, rt60: float = 1.35, predelay: float = 0.018,
     return ir.astype(np.float32)
 
 
+def _peaking_sos(f0: float, q: float, gain_db: float, sr: int) -> np.ndarray:
+    """RBJ peaking-EQ biquad as one second-order section."""
+    A = 10.0 ** (gain_db / 40.0)
+    w0 = 2.0 * np.pi * f0 / sr
+    alpha = np.sin(w0) / (2.0 * q)
+    cosw = np.cos(w0)
+    b0, b1, b2 = 1.0 + alpha * A, -2.0 * cosw, 1.0 - alpha * A
+    a0, a1, a2 = 1.0 + alpha / A, -2.0 * cosw, 1.0 - alpha / A
+    return np.array([[b0 / a0, b1 / a0, b2 / a0, 1.0, a1 / a0, a2 / a0]])
+
+
+def _low_shelf_sos(f0: float, q: float, gain_db: float, sr: int) -> np.ndarray:
+    """RBJ low-shelf biquad as one second-order section."""
+    A = 10.0 ** (gain_db / 40.0)
+    w0 = 2.0 * np.pi * f0 / sr
+    alpha = np.sin(w0) / (2.0 * q)
+    cosw = np.cos(w0)
+    two = 2.0 * np.sqrt(A) * alpha
+    b0 = A * ((A + 1.0) - (A - 1.0) * cosw + two)
+    b1 = 2.0 * A * ((A - 1.0) - (A + 1.0) * cosw)
+    b2 = A * ((A + 1.0) - (A - 1.0) * cosw - two)
+    a0 = (A + 1.0) + (A - 1.0) * cosw + two
+    a1 = -2.0 * ((A - 1.0) + (A + 1.0) * cosw)
+    a2 = (A + 1.0) + (A - 1.0) * cosw - two
+    return np.array([[b0 / a0, b1 / a0, b2 / a0, 1.0, a1 / a0, a2 / a0]])
+
+
+def _high_shelf_sos(f0: float, q: float, gain_db: float, sr: int) -> np.ndarray:
+    """RBJ high-shelf biquad as one second-order section."""
+    A = 10.0 ** (gain_db / 40.0)
+    w0 = 2.0 * np.pi * f0 / sr
+    alpha = np.sin(w0) / (2.0 * q)
+    cosw = np.cos(w0)
+    two = 2.0 * np.sqrt(A) * alpha
+    b0 = A * ((A + 1.0) + (A - 1.0) * cosw + two)
+    b1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cosw)
+    b2 = A * ((A + 1.0) + (A - 1.0) * cosw - two)
+    a0 = (A + 1.0) - (A - 1.0) * cosw + two
+    a1 = 2.0 * ((A - 1.0) - (A + 1.0) * cosw)
+    a2 = (A + 1.0) - (A - 1.0) * cosw - two
+    return np.array([[b0 / a0, b1 / a0, b2 / a0, 1.0, a1 / a0, a2 / a0]])
+
+
+def instrument_tone_sos(sr: int = SR) -> np.ndarray:
+    """Body/presence tone of the clarinet: a broad lift around 0.9 kHz, lighter lows, a little air.
+
+    The VSCO sustains are mellow, fundamental-heavy recordings; a real clarinet heard up close
+    (and the Vulpius benchmark recording) carries much more energy from 0.5 to 3 kHz.  These
+    filters are fixed, pitch-independent and applied to both renders (plain and expressive).
+    """
+    return np.vstack([
+        _low_shelf_sos(320.0, 0.7, -2.0, sr),
+        _peaking_sos(900.0, 0.65, 3.0, sr),
+        _high_shelf_sos(3000.0, 0.7, 1.0, sr),
+    ])
+
+
+def _add_room_tone(out: np.ndarray, sr: int, rng: np.random.Generator, level_db: float = -66.0) -> None:
+    """Very low, band-limited room noise so pauses are not digital silence (real recordings have air)."""
+    noise = rng.normal(0.0, 1.0, (len(out), 2))
+    sos = butter(2, [70.0, 5000.0], btype="bandpass", fs=sr, output="sos")
+    noise = sosfilt(sos, noise, axis=0)
+    rms = float(np.sqrt(np.mean(noise ** 2)))
+    if rms > 1e-12:
+        out += noise * (10.0 ** (level_db / 20.0) / rms)
+
+
 def render_performance(perf: Performance, samples: SampleSet, sr: int = SR,
-                       reverb_wet: float = 0.24,
+                       reverb_wet: float = 0.13,
                        seed: int | None = None) -> np.ndarray:
     """Render a Performance to stereo float audio (not yet loudness-normalized)."""
     rng = np.random.default_rng(seed if seed is not None else perf.params.seed + 991)
-    tail = 2.6
+    tail = 1.8
     total = perf.duration + tail
     buf = np.zeros((int(total * sr), 2), dtype=np.float32)
     for pn in perf.notes:
@@ -564,8 +711,9 @@ def render_performance(perf: Performance, samples: SampleSet, sr: int = SR,
     if perf.breaths:                      # plan_performance fills this only if StyleParams.breaths is on
         _add_breaths(buf, perf, sr, rng)
 
-    sos_hp = butter(2, 32.0, btype="highpass", fs=sr, output="sos")
+    sos_hp = butter(2, 45.0, btype="highpass", fs=sr, output="sos")
     dry = sosfilt(sos_hp, buf.astype(np.float64), axis=0)
+    dry = sosfilt(instrument_tone_sos(sr), dry, axis=0)
 
     ir = make_room_ir(sr)
     wet_l = fftconvolve(dry[:, 0], ir[:, 0], mode="full")
@@ -575,11 +723,12 @@ def render_performance(perf: Performance, samples: SampleSet, sr: int = SR,
     out = np.zeros((n_out, 2), dtype=np.float64)
     out[: len(dry)] += dry
     out += reverb_wet * wet
+    _add_room_tone(out, sr, rng)
 
-    end_limit = int((perf.duration + 2.25) * sr)
+    end_limit = int((perf.duration + 1.0) * sr)
     out = out[: min(len(out), end_limit)]
-    fade_in = int(0.015 * sr)
+    fade_in = int(0.010 * sr)
     out[:fade_in] *= np.linspace(0.0, 1.0, fade_in)[:, None]
-    fade_out = int(min(len(out) - 1, 0.6 * sr))
+    fade_out = int(min(len(out) - 1, 0.35 * sr))
     out[-fade_out:] *= np.linspace(1.0, 0.0, fade_out)[:, None] ** 2
     return out.astype(np.float32)

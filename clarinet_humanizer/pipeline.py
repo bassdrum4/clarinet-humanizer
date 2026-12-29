@@ -77,7 +77,7 @@ def humanize_midi(midi_path: str | Path, out_dir: str | Path, assets_dir: str | 
     if make_plain:
         log("planning + rendering the plain reference ...")
         plain_perf = plan_plain(score, params)
-        plain_audio = render_performance(plain_perf, samples, reverb_wet=0.24, seed=params.seed + 17)
+        plain_audio = render_performance(plain_perf, samples, seed=params.seed + 17)
         plain_wav = out_dir / f"{stem}_plain.wav"
         plain_stats = normalize_to_wav(plain_audio, SR, plain_wav, target_lufs=target_lufs)
         plain_out = {"wav": str(plain_wav), "lufs": round(float(plain_stats.get("input_i", 0.0)), 2),
@@ -101,7 +101,7 @@ def humanize_midi(midi_path: str | Path, out_dir: str | Path, assets_dir: str | 
             f"t {pns[0].onset:.2f}..{pns[-1].end:.2f}s, breaths {sum(1 for b in perf.breaths if pns[0].onset - 0.6 < b.start <= pns[0].onset)}")
 
     log("rendering the expressive performance ...")
-    exp_audio = render_performance(perf, samples, reverb_wet=0.24, seed=params.seed + 991)
+    exp_audio = render_performance(perf, samples, seed=params.seed + 991)
     exp_wav = out_dir / f"{stem}_expressive.wav"
     exp_stats = normalize_to_wav(exp_audio, SR, exp_wav, target_lufs=target_lufs)
     exp_out: dict = {

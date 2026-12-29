@@ -31,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lufs", type=float, default=TARGET_LUFS, help="target integrated loudness (LUFS)")
     ap.add_argument("--seed", type=int, default=None, help="random seed for performance variation")
     ap.add_argument("--tempo-rubato", type=float, default=None, help="rubato amount 0..1.5 (default 1.15)")
-    ap.add_argument("--vibrato", type=float, default=None, help="vibrato amount 0..2 (default 1.1)")
+    ap.add_argument("--vibrato", type=float, default=None, help="vibrato amount 0..2 (default 0.5)")
     ap.add_argument("--micro-timing", type=float, default=None, help="random onset jitter std-dev in ms (default 8.5)")
     ap.add_argument("--phrase-gap", type=float, default=None, help="extra gap inserted between phrases (beats)")
     ap.add_argument("--breaths", action="store_true", help="add synthesized breath noise in phrase gaps (default: off)")
