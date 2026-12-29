@@ -4,11 +4,13 @@ Renders a Performance using the free VSCO 2 Community Edition clarinet samples
 (CC0): three dynamic layers of long sustains and three velocity layers / two
 round-robins of staccato notes.
 
-Each score note is played from the single sustain layer closest to its dynamic
-level (the three layers are separate recordings, so they are never summed), with
+Each score note is played from one sustain sample of layer 3 (the three dynamic
+layers are separate recordings, so they are never summed), chosen from the
+harmonically richest root within a few semitones of the written pitch, with
 continuous loudness gain, vibrato, intonation, legato glides and envelopes
-shaped in software.  Tongued notes get a short staccato attack transient, and
-a light room reverb, plus optional breath noises between phrases, complete the sound.
+shaped in software.  Tongued notes get a short staccato attack transient; a fixed
+tone EQ, a short room reverb and a faint room-tone bed, plus optional breath
+noises between phrases, complete the sound.
 """
 from __future__ import annotations
 
@@ -166,12 +168,13 @@ class SampleSet:
     def nearest_root(self, pitch: int, layer: int = 3) -> int:
         """Root whose sustain is harmonically richest for this pitch within a small pitch shift.
 
-        The VSCO sustains differ a lot from root to root: some are full and reedy (A#3, D4, F4...),
-        while D4/F4 on the low roots are nearly pure fundamentals.  Pick the richest recording
-        among the roots within `max_root_shift` semitones, with a penalty per semitone so a
-        slightly duller native root still beats a large shift, and skip octave-heavy samples
-        whose 2nd harmonic rivals the fundamental (they sound an octave too high).  Ties go
-        to the nearest root.
+        The VSCO sustains differ a lot from root to root: some layer-3 sustains are full and
+        reedy (e.g. Bb3, F4, Bb4, D5), while several others are dull (layers 1-2 nearly pure
+        fundamentals) and a few layer-3 samples are octave-heavy (strong 2nd harmonic, weak
+        fundamental).  Pick the richest recording among the roots within `max_root_shift`
+        semitones, with a penalty per semitone so a slightly duller native root still beats
+        a large shift, and skip octave-heavy samples whose fundamental is weak (they sound
+        an octave too high).  Ties go to the nearest root.
         """
         cands = [r for r in self.roots if abs(r - pitch) <= self.max_root_shift]
         if not cands:
@@ -421,9 +424,8 @@ def _render_sustain(pn: PerfNote, perf: Performance, S: SampleSet, buf: np.ndarr
     D_t = np.interp(t, perf.dyn_grid_t, perf.dyn_grid_db)
     D = D_t + _vib_amp_db(pn, t)
 
-    # choose the single sustain layer closest to the note's average dynamic level (layer 2 up to
-    # mf, layer 3 above), then the root with the richest, most clarinet-like sustain near the pitch;
-    # if that root's layer 2 is particularly dull (low roots), play the note from its layer 3
+    # every note uses the rich layer 3 sustain (see sustain_layer) and reaches its dynamic with
+    # gain; choose the root with the richest, most clarinet-like layer-3 sustain near the pitch
     a_i = int(np.clip((pn.onset - t0) * sr, 0, n - 1))
     b_i = int(np.clip((pn.end - t0) * sr, a_i + 1, n))
     d_mean = float(np.mean(D_t[a_i:b_i]))

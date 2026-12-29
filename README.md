@@ -6,10 +6,12 @@ Input: one monophonic clarinet line (written tempo, flat velocities, no expressi
 Output: two renderings with the same free clarinet sound — a mechanical reference
 (`*_plain`) and the humanized take (`*_expressive`) — plus an expressive MIDI.
 
-Built and tuned on `blue_skip.mid` (39 notes, 4 phrases, Bb major, 100 BPM), but works
-on any solo clarinet MIDI in a similar form (General MIDI program 71, or any single
-melodic track). `blue_skip.mid` is the local test case and is not committed: copy any
-solo clarinet MIDI to `work/piece.mid`.
+First built on `blue_skip.mid` (39 notes, 4 phrases, Bb major, 100 BPM); the v5
+sound and phrasing were tuned against a real solo clarinet recording of the 8-bar
+Vulpius melody and checked on two Bach10 chorale clarinet parts. Works on any solo
+clarinet MIDI in a similar form (General MIDI program 71, or any single melodic
+track). `blue_skip.mid` is the local test case and is not committed: copy any solo
+clarinet MIDI to `work/piece.mid`.
 
 ## Quick start
 
@@ -74,8 +76,8 @@ Both WAVs are normalized to −16 LUFS (static gain, peak ≤ −1 dBFS); MP3 is
      cadence; phrases build to the climax, and a closing phrase that is not the
      climax relaxes into a softer echo (a climax in the last phrase stays loudest).
      Higher notes carry a small register lift (0.45 dB per semitone above the
-     phrase median, clipped to ±3.5 dB), so the high register speaks without
-     pushing the whole phrase. The dynamic curve is blended smoothly across notes:
+     piece's median pitch, clipped to ±3.5 dB), so the high register speaks
+     without pushing the whole phrase. The dynamic curve is blended smoothly across notes:
      note accents and long-note swells are gentle, and a Gaussian smoothing pass
      removes abrupt per-note steps.
      The final note is a plain morendo (no opening swell), held through a longer
