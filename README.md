@@ -61,14 +61,19 @@ Both WAVs are normalized to −16 LUFS (static gain, peak ≤ −1 dBFS); MP3 is
    cadences), and marks each phrase's peak note and the climax phrase.
 2. **Performance planning** (`performance.py`) — `plan_performance(score, StyleParams)`:
    - *Articulation*: legato slur inside motifs, soft tonguing at phrase attacks and
-     after leaps, short staccato for the piece's very short staccato notes. Slurred
+     after leaps, short staccato for the piece's very short staccato notes (about a
+     third of the slot to the next note, leaving a clear gap before it). Slurred
      notes are joined with an equal-power crossfade centred on the next onset, so the
      line stays smooth through every finger change.
    - *Dynamics*: per-phrase arcs that rise to the melodic peak and relax at the
      cadence; phrases build to the climax, and a closing phrase that is not the
-     climax relaxes into a softer echo (a climax in the last phrase stays loudest);
-     final note morendo. Dynamics also shape tone: louder notes are slightly
-     brighter and softer notes darker (a gentle high-shelf tilt in the sampler).
+     climax relaxes into a softer echo (a climax in the last phrase stays loudest).
+     The dynamic curve is blended smoothly across notes: note accents and long-note
+     swells are gentle, and a Gaussian smoothing pass removes abrupt per-note steps.
+     The final note is a plain morendo (no opening swell) with a longer soft release.
+     Dynamics also shape tone continuously: louder is brighter, softer is only a
+     little darker (a gentle high-shelf tilt that follows the loudness curve in
+     time); the final note lifts slightly as it fades so the ending stays light.
    - *Timing*: expressive tempo map with phrase broadening, cadence ritardando,
      agogic accents, small random micro-timing; each phrase keeps its rubato shape
      (`rubato_keep`, default 1.0 keeps all of it) while its end stays anchored to the

@@ -227,6 +227,17 @@ def layer_gain(D_db: float, layer: int) -> float:
     return 10 ** ((float(D_db) - float(LAYER_DB[layer - 1])) / 20.0)
 
 
+def brightness_tilt(D_db, params) -> np.ndarray:
+    """High-shelf tilt (dB) for a dynamic curve.
+
+    Above the mf reference: `dyn_brightness` dB per dB (louder is brighter).
+    Below it: only `soft_brightness` dB per dB, so soft notes stay light, not heavy.
+    """
+    d = np.asarray(D_db, dtype=np.float64) - DYN_MF
+    return (np.maximum(d, 0.0) * float(params.dyn_brightness)
+            + np.minimum(d, 0.0) * float(params.soft_brightness))
+
+
 def _rms_gain(sig: np.ndarray, target_rms: float) -> float:
     """Gain that scales the RMS of `sig` to `target_rms` (1.0 for silent input)."""
     if len(sig) == 0:
@@ -366,12 +377,20 @@ def _render_sustain(pn: PerfNote, perf: Performance, S: SampleSet, buf: np.ndarr
 
     out = sig * (env * gain)[:, None]
 
-    # dynamics -> brightness: louder notes are slightly brighter, softer notes darker
-    tilt_db = float(perf.params.dyn_brightness) * (d_mean - DYN_MF)
-    if abs(tilt_db) > 1e-4:
+    # dynamics -> brightness, following the loudness curve in time: louder is brighter, softer is
+    # only a little darker; the final note lifts gently as it fades (light, sweet ending)
+    tilt_t = brightness_tilt(D_t, perf.params)
+    if perf.kind == "expressive" and (pn.is_final or pn.is_phrase_final):
+        u_end = np.clip((t - pn.onset) / max(1e-3, pn.end - pn.onset), 0.0, 1.0)
+        if pn.is_final:
+            tilt_t = tilt_t + float(perf.params.ending_lighten_db) * _smoothstep(u_end)
+        else:
+            tilt_t = tilt_t + float(perf.params.phrase_end_lighten_db) * _smoothstep((u_end - 0.35) / 0.65)
+    if float(np.max(np.abs(tilt_t))) > 1e-4:
         sos_shelf = butter(1, 1800.0, btype="lowpass", fs=sr, output="sos")
         low = sosfilt(sos_shelf, out, axis=0)
-        out = low + (out - low) * np.float32(10.0 ** (tilt_db / 20.0))
+        high_gain = np.power(10.0, tilt_t / 20.0).astype(np.float32)
+        out = low + (out - low) * high_gain[:, None]
 
     # attack transient from a staccato sample for tongued notes
     if pn.mode == "tongued" and pn.attack_layer_gain > 0.0:
@@ -431,7 +450,8 @@ def _render_staccato(pn: PerfNote, perf: Performance, S: SampleSet, buf: np.ndar
     pos = np.arange(n, dtype=np.float64) * rate
     ext = _ensure_length(smp, 0.0, int(pos[-1]) + 8, S.sr)
     blend = _read_sample(ext, pos)
-    # calibrate the staccato recording's level against the planned dynamic (main body RMS)
+    # calibrate the staccato recording's level against the planned dynamic (main body RMS);
+    # this keeps a shortened note's peak near the planned level even when its tail is cut
     w_a, w_b = int(0.012 * sr), min(n, int(0.085 * sr))
     if w_b > w_a:
         scale *= _rms_gain(blend[w_a:w_b], REF_RMS * 10.0 ** (d_c / 20.0))

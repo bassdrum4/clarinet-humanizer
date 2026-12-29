@@ -34,13 +34,27 @@ class StyleParams:
     # articulation
     tongue_gap_ms: float = 22.0
     legato_overlap_ms: float = 56.0           # equal-power crossfade between slurred notes
-    staccato_fraction: float = 0.52
+    staccato_fraction: float = 0.34           # staccato length as a part of the slot to the next note
+    staccato_min_s: float = 0.055
+    staccato_max_s: float = 0.09
     breath_min_gap_s: float = 0.30
     # phrasing
     phrase_gap_beats: float = 0.45
     rubato_keep: float = 1.0                  # rubato shape kept inside phrase bodies (0..1)
+    # dynamics blending
+    accent_scale: float = 0.45                # strength of the short accent bump on each note
+    dyn_smooth_s: float = 0.09                # gaussian smoothing of the dynamic curve (s)
+    note_swell_scale: float = 0.45            # messa di voce swell inside long notes
+    drift_db: float = 0.10                    # slow random dynamic drift (dB)
+    final_swell_scale: float = 0.0            # opening swell on the final note
+    final_morendo_db: float = 5.0             # total fade of the final note (dB)
+    final_release_s: float = 0.30             # release fade of the final note (s)
+    final_attack_scale: float = 0.5           # tongued attack transient on the final note
     # tone
-    dyn_brightness: float = 0.52              # high-shelf tilt per dB of dynamic (0 = off)
+    dyn_brightness: float = 0.52              # high-shelf tilt per dB above DYN_MF (0 = off)
+    soft_brightness: float = 0.22             # high-shelf tilt per dB below DYN_MF (keeps soft notes light)
+    ending_lighten_db: float = 1.5            # high-shelf lift across the final note as it fades
+    phrase_end_lighten_db: float = 0.5        # smaller lift at the end of other phrase-final notes
 
     # breath noise (off by default: a listener picked out the synthesized breaths)
     breaths: bool = False                     # synth breath noise in phrase gaps
@@ -492,9 +506,9 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
         # --- sounding end ---------------------------------------------------
         if mode == "staccato":
             slot = (next_onset - onsets[i]) if next_onset is not None else 0.25
-            dur = float(np.clip(params.staccato_fraction * slot, 0.075, 0.125))
+            dur = float(np.clip(params.staccato_fraction * slot, params.staccato_min_s, params.staccato_max_s))
             end = onsets[i] + dur
-            rel = 0.035
+            rel = min(0.028, 0.45 * dur)
         elif has_next_in_phrase and legato_to_next[i]:
             end = next_onset
             rel = params.legato_overlap_ms / 1000.0
@@ -619,7 +633,7 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
             if score.scale_degree(nt.pitch) == 11 and score.mode == "major" and i + 1 < n_notes and notes[i + 1].pitch - nt.pitch == 1:
                 acc += 0.22
         acc += float(rng.normal(0.0, 0.22))
-        acc = float(np.clip(acc, -1.6, 1.5))
+        acc = float(np.clip(acc, -1.6, 1.5)) * float(params.accent_scale)
         pn.dyn_db = acc  # temporarily stash accent
 
         center = pn.onset + 0.50 * (pn.end - pn.onset)
@@ -644,15 +658,15 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
             continue
         u = (tgrid[lo:hi] - pn.onset) / span
         if pn.is_final:
-            shape = 0.80 * np.sin(np.pi * np.clip(u / 0.50, 0.0, 1.0))
-            shape -= 4.2 * _smoothstep((u - 0.28) / 0.72)
+            shape = params.final_swell_scale * np.sin(np.pi * np.clip(u / 0.50, 0.0, 1.0))
+            shape -= params.final_morendo_db * _smoothstep((u - 0.16) / 0.84)
         elif pn.is_phrase_final:
             taper = levels[pn.phrase_index][3]
-            shape = 0.35 * np.sin(np.pi * np.clip(u / 0.45, 0.0, 1.0))
+            shape = 0.35 * params.note_swell_scale * np.sin(np.pi * np.clip(u / 0.45, 0.0, 1.0))
             shape -= taper * _smoothstep((u - 0.42) / 0.58)
         else:
             swell = 0.45 + 0.35 * min(1.0, (span - 0.5) / 1.5) + (0.35 if pn.is_peak else 0.0)
-            shape = swell * np.sin(np.pi * np.clip(u, 0.0, 1.0)) ** 1.4
+            shape = params.note_swell_scale * swell * np.sin(np.pi * np.clip(u, 0.0, 1.0)) ** 1.4
         dyn[lo:hi] += shape
 
     # --- slow random dynamic drift ----------------------------------------
@@ -662,8 +676,17 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
     kernel /= kernel.sum()
     w = np.convolve(w, kernel, mode="same")
     w /= max(1e-6, w.std())
-    drift = np.interp(tgrid, np.arange(n_ctrl) / 20.0, w) * 0.22
+    drift = np.interp(tgrid, np.arange(n_ctrl) / 20.0, w) * float(params.drift_db)
     dyn += drift
+
+    # blend the dynamics smoothly across note boundaries (gaussian in time)
+    if params.dyn_smooth_s > 0:
+        sig_f = float(params.dyn_smooth_s) / dt
+        half = int(np.ceil(3.0 * sig_f))
+        kx = np.arange(-half, half + 1, dtype=np.float64)
+        kern = np.exp(-0.5 * (kx / sig_f) ** 2)
+        kern /= kern.sum()
+        dyn = np.convolve(np.pad(dyn, half, mode="edge"), kern, mode="valid")
 
     dyn = np.clip(dyn, params.dyn_range_lo, params.dyn_range_hi)
     dyn = np.asarray(dyn, dtype=np.float64)
@@ -761,7 +784,10 @@ def plan_performance(score: Score, params: StyleParams | None = None) -> Perform
             pn.attack_s = 0.005
             pn.attack_layer_gain = 0.0
         if pn.is_final:
-            pn.release_s = 0.14
+            pn.release_s = float(params.final_release_s)
+            pn.attack_layer_gain *= float(params.final_attack_scale)
+            if pn.mode == "tongued":
+                pn.attack_s = max(pn.attack_s, 0.032)
 
     # --- breaths between phrases (opt-in; off by default) ------------------
     breaths: list[Breath] = []
