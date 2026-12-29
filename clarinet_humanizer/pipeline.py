@@ -36,6 +36,14 @@ def _note_table(perf: Performance) -> list[dict]:
     return rows
 
 
+def _report_tempo_points(points) -> list[tuple[float, float]]:
+    """Sorted (beat, multiplier) pairs; same rule as the planner: on equal beat the later point wins."""
+    by_x: dict[float, float] = {}
+    for b, m in points:
+        by_x[float(b)] = float(m)
+    return [(round(b, 3), round(m, 4)) for b, m in sorted(by_x.items())]
+
+
 def humanize_midi(midi_path: str | Path, out_dir: str | Path, assets_dir: str | Path | None = None,
                   params: StyleParams | None = None, target_lufs: float = TARGET_LUFS,
                   make_plain: bool = True, make_mp3: bool = True, stem: str | None = None,
@@ -125,7 +133,7 @@ def humanize_midi(midi_path: str | Path, out_dir: str | Path, assets_dir: str | 
         "expressive_notes": _note_table(perf),
         "plain_notes": _note_table(plain_perf) if plain_perf else [],
         "breaths": [{"start": round(b.start, 3), "duration": round(b.duration, 3), "level": b.level} for b in perf.breaths],
-        "tempo_points": [(round(b, 3), round(m, 4)) for b, m in perf.tempo_points],
+        "tempo_points": _report_tempo_points(perf.tempo_points),
         "phrase_levels": [tuple(round(float(x), 2) for x in lv) for lv in perf.phrase_levels],
         "elapsed_s": round(time.time() - t_start, 1),
         "log": logs,

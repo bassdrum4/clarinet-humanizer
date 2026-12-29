@@ -184,7 +184,17 @@ def _build_time_map(score: Score, tempo_points: list[tuple[float, float]], total
     bodies: list[tuple[float, float, float]] = []
     rest_shifts: list[tuple[float, float]] = []
     gap_beats = max(0.0, params.phrase_gap_beats if params is not None else 0.0)
-    gap_s = gap_beats * spb
+
+    def local_spb(beat: float) -> float:
+        """Written seconds per beat at `beat`, honoring later tempo changes."""
+        cur = spb
+        for tick, us in sorted(score.tempo_changes or []):
+            if tick <= beat * score.ppq + 1e-9:
+                cur = us / 1e6
+            else:
+                break
+        return cur
+
     cum_gap = 0.0
     for k, ph in enumerate(phrases):
         pnotes = ph.notes(score)
@@ -197,7 +207,7 @@ def _build_time_map(score: Score, tempo_points: list[tuple[float, float]], total
                 scale = 1.015
             bodies.append((a, b, scale))
         if k + 1 < n:
-            cum_gap += gap_s
+            cum_gap += gap_beats * local_spb(ph.end_beat)
             rest_shifts.append((ph.end_beat, cum_gap))
 
     def base(beat: float) -> float:
